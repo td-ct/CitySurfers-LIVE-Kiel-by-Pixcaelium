@@ -1613,4 +1613,4 @@ function openAlarmDialog(tripId, preSn) {
     '<button class="achip" data-g="' + group + '" data-v="' + val + '">' + label + "</button>";
   wrap.innerHTML =
     '<div class="dlg">' +
-    '<div class="dtitle">🀀
+    '<div class="dtitle">
