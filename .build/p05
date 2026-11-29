@@ -1,4 +1,4 @@
-�� Wecker: Linie ' + escapeHtml(currentTrip ? currentTrip.route : "") +
+🦉 Wecker: Linie ' + escapeHtml(currentTrip ? currentTrip.route : "") +
       " → " + escapeHtml(currentTrip ? currentTrip.direction : "") + "</div>" +
     '<div class="dim" style="font-size:.78rem;padding:0 0 4px">🦉 wacht und weckt pünktlich</div>' +
     '<div class="dlabel">Station dieses Fahrtverlaufs</div>' +
