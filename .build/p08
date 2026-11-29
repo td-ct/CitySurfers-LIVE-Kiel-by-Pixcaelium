@@ -1,0 +1,1693 @@
+nd dazu. Ohne eindeutigen Treffer: ehrlicher Hinweis.
+async function rtStopOpenTap(name, lat, lon) {
+  const q0 = String(name || "").trim();
+  if (!q0) return;
+  const kvg = routeStopMatch(q0);
+  if (kvg) { openTab(kvg); return; }
+  for (const rs of remoteStops.values())
+    if (rs && rs.name && rsFold(rs.name) === rsFold(q0)) { openRemoteTab(rs); return; }
+  const la = (lat != null && lat !== "") ? Number(lat) : null;
+  const lo = (lon != null && lon !== "") ? Number(lon) : null;
+  setLocNote("Suche Station „" + q0 + "“ fuers eigene Reiter-Opening …");
+  try { await rsSearch(q0); } catch (e) {}
+  const c = rsSearchCache.get(q0.toLowerCase());
+  let best = null, bestScore = -1;
+  for (const h of ((c && c.hits) || [])) {
+    if (!h || !h.name) continue;
+    let sc = rsFold(h.name) === rsFold(q0) ? 2 : 1;
+    if (la != null && h.lat != null && dist({ lat: la, lon: lo }, h) > 500) sc = 0;   // Zeilen-Koordinate widerspricht
+    if (sc > bestScore) { bestScore = sc; best = h; }
+  }
+  if (best && bestScore >= 1) { openRemoteTab(rsNormalizeHit(best)); return; }
+  setLocNote("Station „" + q0 + "“ laesst sich nicht eindeutig als eigenen Reiter oeffnen.");
+}
+// ab/an-Zeile der gewaehlten Route: Stationsname klickbar (KVG direkt, sonst
+// Zuordnung; Koordinaten der Verlaufs-Station mitgeben, wenn es sie gibt).
+function rtStopNameHTML(name, sec) {
+  const nm = String(name || "").trim();
+  if (!nm || nm === "?") return escapeHtml(nm || "?");
+  const kvg = routeStopMatch(nm);
+  if (kvg) return '<span class="tstopname" data-stopopen="' + escapeHtml(kvg) +
+    '" title="Antippen: Station als eigenen Reiter oeffnen">' + escapeHtml(nm) + "</span>";
+  let st = null;
+  try { st = ((sec && sec.stops) || []).find(x => x && x.name && rsFold(x.name) === rsFold(nm)); } catch (e) {}
+  return '<span class="tstopname" data-stoprt="' + escapeHtml(nm) + '"' +
+    (st && st.lat != null ? ' data-stoplat="' + escapeHtml(st.lat) + '"' : "") +
+    (st && st.lon != null ? ' data-stoplon="' + escapeHtml(st.lon) + '"' : "") +
+    '" title="Antippen: Station als eigenen Reiter oeffnen">' + escapeHtml(nm) + "</span>";
+}
+function routeStopMatch(nm) {
+  const norm = q => String(q || "").toLowerCase().replace(/\(db\)/g, "").replace(/[^a-zäöüß0-9]/g, "");
+  const n = norm(nm);
+  if (!n || n.length < 5) return null;
+  for (const st of stops) {
+    const m = norm(st.name);
+    if (!m || m.length < 5) continue;
+    if (m === n || (n.length >= m.length && n.endsWith(m)) || (m.length >= n.length && m.endsWith(n))) return st.shortName;
+  }
+  return null;
+}
+// Ausklappbarer Haltestellen-Verlauf eines Routen-Abschnitts: gleiche Optik wie der
+// Fahrtverlauf der Stationsansicht (Gep./Aktuell, Verspätung, GPS-Fortschrittsbalken,
+// blinkende Uhrzeit an der eigenen Haltestelle, klickbare Stationsnamen)
+function rtDelaySpan(d) {   // Echtzeit-Versatz wie in den Stations-Listungen/Verläufen (rot/blau/grün)
+  if (d == null) return "";
+  const cls = d > 0 ? "up" : d < 0 ? "down" : "ok";
+  const txt = d > 0 ? "+" + d + "m" : d < 0 ? d + "m" : "0m";
+  return ' <span class="tdelay ' + cls + '">' + txt + "</span>";
+}
+// v1.6.4: Countdown-Chip der Routen-Suche und des Routen-Verlaufs ("los in X
+// min" bis zum Aufbruch inklusive Fuß-/Rad-/Roller-Zubringer, "da in X min" bis
+// zur Ankunft): gruen im Normalfall, gelb in den letzten 3 Minuten - ab dort
+// tickt die Zahl als M:SS ueber den 1-Sekunden-Countdown-Ticker mit (genau wie
+// es die Fahrplan- oder Echtzeit-Zielzeit eben hergibt) -, rot nach Verstreichen
+// der Zeit. absMs = Zielzeit absolut in Millisekunden, preTxt/postTxt umschließen
+// die Zahl, missTxt ersetzt den Text ab dem Verstreichen (Standard "vor X min.").
+function routeCdChipHTML(absMs, preTxt, postTxt, missTxt) {
+  if (absMs == null || !isFinite(absMs)) return "";
+  const dMs = absMs - Date.now();
+  const pre = preTxt == null ? "in " : preTxt;
+  const post = postTxt == null ? " min" : postTxt;
+  if (dMs > 0) {
+    if (dMs <= CD_MAX_S * 1000)   // Fenster echter Sekunden-Countdown (Ziel aus Live-/Planzeit)
+      return '<span class="rtxm soon" title="Sekunden-Countdown auf die Fahrplan- oder Echtzeit-Zielzeit">' + pre +
+        '<span class="cd" data-cd="' + Math.round(absMs) + '">' + cdFmt(dMs) + "</span>" + post + "</span>";
+    return '<span class="rtxm ok">' + pre + Math.round(dMs / 60000) + post + "</span>";
+  }
+  if (dMs > -45000) return '<span class="rtxm soon">' + (missTxt || "jetzt") + "</span>";
+  return '<span class="rtxm missed">' + (missTxt || ("vor " + Math.round(-dMs / 60000) + " min.")) + "</span>";
+}
+// (v1.6.5: Der Raum-Zeit-Chip je Bus-/Bahn-Zeile entsteht jetzt direkt in
+// rtTimeCols aus der selben sztSecWatch-Beobachtung; die ehemals separate
+// Chip-Funktion ist entfallen.)
+// ---------- Pinker Fortschritt ueber die gewaehlte Route (Gesamt-Punkt) ----------
+// Fortschritt in einem Zubringer-Abschnitt (Fussweg/Rad): "nach echtem Weg" –
+// ab dem Einstieg am Startpunkt werden die tatsaechlich zurueckgelegten
+// GPS-Meter summiert und auf die echte Weglaenge (gis.dist) bezogen: ein
+// Drittel Fussweg = ein Drittel Punkt. Spruenge (GPS-Teleport) zaehlen nicht.
+function routeWalkFrac(rc, si, pos) {
+  const sec = rc.con.secs[si];
+  if (!sec || !pos || sec.fromLat == null || sec.toLat == null) return null;
+  const tab = rc.wacc = rc.wacc || {};
+  const acc = tab[si] = tab[si] || { last: null, m: 0, on: false };
+  const from = { lat: sec.fromLat, lon: sec.fromLon };
+  const to = { lat: sec.toLat, lon: sec.toLon };
+  if (!acc.on) {   // Einstieg: nahe am Startpunkt beginnt die Zaehlung
+    if (dist(pos, from) <= Math.max(60, pos.accuracy || 0)) { acc.on = true; acc.last = pos; acc.m = 0; }
+    else return null;
+  } else if (acc.last) {
+    const step = dist(acc.last, pos);
+    if (step >= 1.5 && step < 60) acc.m += step;   // Spruenge (>= 60 m) = GPS-Teleport: nicht zaehlen
+    acc.last = pos;
+  }
+  if (sec.distM != null && sec.distM > 0) {
+    if (dist(pos, to) <= Math.max(30, pos.accuracy || 0)) acc.m = sec.distM;   // Ziel erreicht: voll
+    return Math.max(0, Math.min(1, acc.m / sec.distM));
+  }
+  return segFrac(from, to, pos);   // ohne Weglaenge: Geraden-Anteil
+}
+// Fortschritt ueber die GEWAEHLTE Route: sequenzieller Zustand in rc.rps
+// (monoton, nie rueckwaerts). Abschnitt = jny (Projektion auf den Stop-Zug,
+// Korridor 350 m) oder Zubringer (routeWalkFrac). Rueckgabe:
+// { cur: Abschnitt-Index|null, frac: Anteil darin, fills: [0..1 je Abschnitt] }
+function routeProgress(rc, pos, nowMs) {
+  const secs = rc && rc.con && rc.con.secs;
+  if (!secs || !secs.length) return { cur: null, frac: 0, fills: [] };
+  const st = rc.rps = rc.rps || { si: null, frac: 0, done: -1 };
+  const fills = secs.map(() => 0);
+  if (!pos) { st.si = null; st.frac = 0; return { cur: null, frac: 0, fills: fills }; }
+  const ptsOf = function (si) {
+    if (si < 0 || si >= secs.length) return null;
+    const s = secs[si];
+    if (s.kind === "jny") {
+      const pts = (s.stops || []).filter(q => q && q.lat != null && q.lon != null)
+        .map(q => ({ lat: q.lat, lon: q.lon }));
+      return pts.length >= 2 ? pts : null;
+    }
+    if (s.fromLat == null || s.toLat == null) return null;
+    return [{ lat: s.fromLat, lon: s.fromLon }, { lat: s.toLat, lon: s.toLon }];
+  };
+  // laufenden Abschnitt fortschreiben (monoton: Rueckschritte frieren ein)
+  if (st.si != null && st.si < secs.length) {
+    const si = st.si, pts = ptsOf(si);
+    const to = pts ? pts[pts.length - 1] : null;
+    let f = null;
+    if (secs[si].kind === "jny") {
+      const pr = pts && polyFrac(pts, pos);
+      if (pr && pr.d <= 350) f = pr.frac;
+    } else {
+      f = routeWalkFrac(rc, si, pos);
+    }
+    if (f != null) st.frac = Math.max(st.frac, Math.min(0.995, f));
+    if (st.frac >= 0.995 || (to && dist(pos, to) <= 36)) {   // Abschnitt abgeschlossen
+      st.done = Math.max(st.done, si);
+      st.si = si + 1 < secs.length ? si + 1 : null;
+      st.frac = 0;
+    }
+  }
+  // kein laufender Abschnitt: Einstieg suchen (nah am Start oder im Verlauf)
+  if (st.si == null || st.si >= secs.length) {
+    for (let si = st.done + 1; si < secs.length; si++) {
+      const pts = ptsOf(si);
+      if (!pts) continue;
+      const near = dist(pos, pts[0]) <= 120;
+      const pr = polyFrac(pts, pos);
+      const corr = secs[si].kind === "jny" ? (pr && pr.d <= 150) : (pr && pr.d <= 120);
+      if (near || corr) {
+        st.si = si;
+        st.frac = near ? 0 : Math.min(0.5, pr ? pr.frac : 0);
+        if (secs[si].kind !== "jny") {   // Zubringer mitten im Verlauf: Zaehler passend starten
+          const tab = rc.wacc = rc.wacc || {};
+          const acc = tab[si] = tab[si] || { last: null, m: 0, on: false };
+          if (!acc.on) { acc.on = true; acc.last = pos;
+            acc.m = (secs[si].distM || 0) * st.frac; }
+        }
+        break;
+      }
+    }
+  }
+  // Fills erst nach dem Zustands-Update: abgeschlossene Abschnitte voll, der
+  // laufende zum GPS-Anteil, kommende leer (pinke Balken je Abschnitt)
+  for (let i = 0; i <= st.done && i < fills.length; i++) fills[i] = 1;
+  if (st.si != null && st.si < secs.length) {
+    fills[st.si] = Math.max(0, Math.min(1, st.frac));
+  }
+  return { cur: (st.si != null && st.si < secs.length) ? st.si : null, frac: st.frac, fills: fills };
+}
+
+// ---------- Dot-Engines: setzen nur Stile, bauen kein Panel neu ----------
+// ---------- Leuchtpunkt-Platzierung (rein geometrisch) ----------
+// Ueber ALLE sichtbaren Stationspaare wird das Segment mit dem kleinsten
+// Luftlinien-Abstand zur GPS-Position gesucht; zurueck kommen Segment-Index,
+// Anteil darauf und der Abstand - unabhaengig davon, ob die Uhrzeit zu
+// Fahrplan-, Echtzeit- oder Raum-Zeit-Werten passt. Genau dann rueckt der
+// Punkt naemlich nach: Passt keine Zeit (das Abhaken bleibt in dem Fall
+// aus), zeigte er frueher stur am Anfangs-Abschnitt haengend; jetzt steht
+// er dort, wo du wirklich bist.
+function dotSegBest(pos, segs) {   // segs [{i0, i1|null, a, b|null}] -> {i0, i1, f, d, pos, amb}|null
+  const cand = [];
+  for (const s of segs) {
+    let f = 0, d = null;
+    if (s.b) {
+      const t = segFrac(s.a, s.b, pos);
+      if (t == null) continue;
+      const proj = { lat: s.a.lat + (s.b.lat - s.a.lat) * t, lon: s.a.lon + (s.b.lon - s.a.lon) * t };
+      f = t; d = dist(proj, pos);
+    } else {
+      d = dist(s.a, pos);
+    }
+    // pos = kontinuierliche Stations-Position im Index-Raum (i0 + Anteil Richtung i1)
+    cand.push({ i0: s.i0, i1: s.i1, f: f, d: d, pos: (s.i1 != null && s.b) ? s.i0 + f : s.i0 });
+  }
+  if (!cand.length) return null;
+  cand.sort((x, y) => x.d - y.d);
+  const best = cand[0];
+  // v1.6.17 Mehrdeutigkeit: Eine Verlaufsspur, die auf sich selbst zurueckfaehrt
+  // (gleiche oder parallele Strecke nochmal), hat ZWEI fast gleich nahe Projektions-
+  // Kandidaten weit auseinander. Genau dann (amb) entscheidet die Raum-Zeit, nicht
+  // die Geometrie; sonst bleibt die reine GPS-Projektion Master, vor und zurueck.
+  let second = null;
+  for (let i = 1; i < cand.length; i++)
+    if (Math.abs(cand[i].pos - best.pos) > TRIP_AMB_GAP) { second = cand[i]; break; }
+  best.amb = !!(second && second.d <= best.d + TRIP_AMB_D);
+  return best;
+}
+// Dasselbe fuer die gewaehlte Route: naechstliegender Abschnitt UEBER ALLE
+// Abschnitte (jny: Polyline der Halte, Zubringer: Start-Ziel-Gerade), ohne
+// Zeit- und ohne Fortschritts-Zustand. Zwei Erweiterungen v1.3.12:
+// (1) extOf(si) liefert bei aufgeklapptem ganzer Lauf die Erweiterungs-Stationen;
+// die Laufbahn des Punkts rechnet dann ueber den KOMPLETTEN Lauf, passend zu den
+// angezeigten Zeilen. (2) prefSi = der laut routeProgress LAUFENDE Abschnitt:
+// Dessen Kandidat behaelt den Punkt, solange er hoechstens TRIP_DOT_PREF_M
+// hinter dem geometrisch besten liegt. Genau das verhindert die Kreis-Spruenge
+// am Umstieg (Bahnhof-Bushaltestelle-Uebergang: der Punkt laeuft den Weg durch,
+// statt vom Ausstiegs-Kreis zum Einstiegs-Kreis zu teleportieren), und es haelt
+// den Punkt bei rauschigem GPS stabiler im Fahrzeug.
+function routeDotBest(secs, pos, prefSi, extOf) {
+  let best = null, pref = null, cands = [], cum = 0;   // cum = Stations-Zaehler vor dem aktuellen Abschnitt (Verlaufs-Raum)
+  for (let si = 0; si < secs.length; si++) {
+    const s = secs[si];
+    let f = null, d = null, seg = null;
+    if (s.kind === "jny") {
+      const ext = extOf ? extOf(si) : null;
+      const raw = (ext && ext.length ? ext : s.stops) || [];
+      const pr = rowSyncFrac(raw, pos);   // Original-Indizes: 1:1 auf die Zeilen abbildbar
+      if (pr) { f = pr.frac; d = pr.d; seg = { k: pr.k, sub: pr.sub }; }
+    }
+    if (f == null && s.fromLat != null && s.fromLon != null && s.toLat != null && s.toLon != null) {
+      if (s.kind === "jny") {
+        const pr = polyFrac([{ lat: s.fromLat, lon: s.fromLon }, { lat: s.toLat, lon: s.toLon }], pos);
+        if (pr) { f = pr.frac; d = pr.d; }
+      } else {
+        // Zubringer (Fussweg, Fahrrad, Roller, mitfahrend): Reststrecke relativ
+        // uebersetzen: Der Punkt sitzt auf dem Strahl dort, wo du zwischen Weg-
+        // Start und Weg-Ziel gerade stehst, vorwaerts wie rueckwaerts. Weglaenge
+        // = echte Strecke (distM), das Abseits-Mass fuer die Abschnitts-Wahl
+        // haelt sich an die Ellipse um den Weg (Luftlinien-Dreiecksluecke / 2).
+        const fa = { lat: s.fromLat, lon: s.fromLon };
+        const ta = { lat: s.toLat, lon: s.toLon };
+        const legLen = (s.distM != null && s.distM > 0) ? s.distM : dist(fa, ta);
+        if (legLen > 0) {
+          const rem = dist(pos, ta);
+          const before = dist(pos, fa);
+          if (before + rem <= legLen * ROUTE_DOT_WALK_DET + ROUTE_DOT_WALK_ADD_M) {
+            if (before > legLen) f = 1;   // hinter dem Weg-Ziel: Punkt bleibt am Ende stehen
+            else f = Math.max(0, Math.min(1, 1 - rem / legLen));
+            d = Math.max(0, (before + rem - legLen) / 2);
+          }
+        }
+      }
+    }
+    if (f == null) continue;
+    const cand = { si: si, frac: f, d: d, seg: seg };
+    // Verlaufs-Position im kumulativen Stations-Raum: abslouter Station-Zaehler
+    // ueber alle Abschnitte + Position im eigenen (k+sub bei jny, sonst frac)
+    cand.room = cum + (seg ? (seg.k + seg.sub) : f);
+    cum += (s.stops && s.stops.length) ? s.stops.length : 1;
+    cands.push(cand);
+    if (best == null || d < best.d) best = cand;
+    if (prefSi != null && si === prefSi) pref = cand;
+  }
+  if (pref && best && pref.si !== best.si && pref.d <= best.d + TRIP_DOT_PREF_M) best = pref;
+  // v1.6.17 Mehrdeutigkeit: Ein Kandidat im kumulativen Stations-Raum klar
+  // versetzt (gleiche Linie/Spur faehrt zurueck, Rundkurs), der fast genauso
+  // nah dran ist, macht die reine GPS-Geometrie unsicher -> amb: Dann
+  // entscheidet die Raum-Zeit (rrTimePos), sonst bleibt die Geometrie Master.
+  // Der nah am Umstieg liegende Nachbar-Abschnitt zaehlt dabei NICHT als
+  // Mehrdeutigkeit (Abstand im Stations-Raum klein).
+  let second2 = null;
+  for (const c of cands)
+    if (Math.abs(c.room - best.room) > TRIP_AMB_GAP && (second2 == null || c.d < second2.d)) second2 = c;
+  best.amb = !!(second2 && second2.d <= best.d + TRIP_AMB_D);
+  return best;
+}
+// Blauer Punkt im Fahrtverlauf: laeuft kontinuierlich auf der Linie zwischen
+// den Stations-Kreisen, HINTER ihnen hindurch bis in ihre Mitte. Die Platzie-
+// rung kommt rein geometrisch aus dotSegBest (siehe oben), der Cut-off blendet
+// den Punkt als unrealistisch weit weg aus, die Hysterese haelt ihn gegen
+// Flackern an der Grenze unsichtbar, bis der Abstand wieder wirklich klein ist.
+// ---------- v1.6.11: Raum-Zeit-Strahl (zeitproportionaler Fortschritt) ----------
+// Projizierte Passage-Zeit (ms) je Station eines Fahrtverlaufs: Rangfolge der
+// Quellen = eigene GPS-ETA (mark, sicherste Quelle, sekundengenau) > Live-Ist
+// (Tafel/trip.delay) > Plan + Raum-Zeit-Delay (Fahrzeug-Erkennung mit Vorrang,
+// sonst die Fahrt-Beobachtung aus sztWatch) > Plan allein. Null = keine Zeit.
+// v1.6.17: Diese Zeiten tragen den Strahl NUR noch in unsicheren Faellen (kein
+// GPS, weit abseits, mehrdeutige Spur); mit sicherem GPS entscheidet die
+// geometrische Projektion allein (Spitze = echte Position, vor und zurueck).
+function tripBeamTimes(trip, tstops) {
+  if (!trip || !tstops || !tstops.length) return null;
+  const veh = sztFresh();
+  const vehOn = veh && veh.tripId === trip.tripId ? veh : null;
+  let wDelay = null;
+  const we = sztWatch.get("t|" + trip.tripId);
+  if (we && Date.now() - we.ts <= 10 * 60 * 1000) wDelay = we.delay;
+  const dUse = vehOn != null ? vehOn.delay : wDelay;
+  const mark = trip.mark;
+  const out = [];
+  for (let i = 0; i < tstops.length; i++) {
+    const s = tstops[i];
+    const key = s.key || (s.shortName + "|" + trip.tripId);
+    const dl = trip.delay && trip.delay[key];
+    const planned = (dl && dl.plannedTime) || s.plannedTime || "";
+    let t = null;
+    if (s.time || (dl && dl.actualTime)) t = hhmmAbsMs(s.time || dl.actualTime);
+    else {
+      const p = planned ? hhmmAbsMs(planned) : null;
+      if (p != null && dUse != null) t = p + dUse * 60000;
+      else t = p;
+    }
+    if (mark && mark.idx === i && mark.etaTs) t = mark.etaTs;   // eigene GPS-ETA an der eigenen Station übersteuert still (v1.6.11)
+    out.push(t);
+  }
+  return out;
+}
+// Strahl-Position im Index-Raum der Stationen aus den projizierten Zeiten:
+// PASST ist jede Station mit Zeit <= jetzt (der Strahl läuft mindestens bis zum
+// letzten passiertem Kreis), dazwischen zeitenproportional (Fortschritt
+// zwischen den beiden Stationen). Rückgabe k+f (0-basiert, Index-Raum) oder
+// null, solange noch keine StationTimeString-Ordnung greift (vor Fahrtbeginn).
+function beamIdxOfTimes(times, nowMs) {
+  if (!times || !times.length) return null;
+  let any = false;
+  for (const t of times) if (t != null) { any = true; break; }
+  if (!any) return null;
+  let k = -1;
+  for (let i = 0; i < times.length; i++)
+    if (times[i] != null && times[i] <= nowMs) k = i;
+  if (k < 0) return null;   // vor der ersten projetierbaren Station: noch kein Strahl
+  if (k >= times.length - 1) return k;   // Ziel (bzw. letzte Zeile) passiert: voll
+  const tn = times[k + 1];
+  if (tn == null) return k;
+  const span = tn - times[k];
+  if (span <= 0) return k;
+  return k + Math.max(0, Math.min(1, (nowMs - times[k]) / span));
+}
+// Strahl im Stations-Fahrtverlauf nachführen (500-ms-Ticker): Füllung zwischen
+// der Mitte des ersten und der Mitte des letzten sichtbaren Kreises, die SPITZE
+// (v1.6.17) an der exakten GPS-Projektion zwischen den zwei naechsten Stationen;
+// ohne GPS, bei weitem Abseits-Stand oder mehrdeutiger Spur laeuft die Spitze
+// zeitproportional (Raum-Zeit-Prognose), wie gehabt.
+function updateTripBeam() {
+  const wrapEl = (busPanel && !busPanel.hidden) ? busPanel.querySelector(".trip") : null;
+  const beam = wrapEl && wrapEl.querySelector(".tripbeam");
+  if (!beam) return;
+  const tstops = currentTrip && currentTrip.stops;
+  const use = !!(wrapEl && tstops && tstops.length && currentBus && currentBus.tripOpen !== false);
+  if (!use) { beam.style.display = "none"; tripBeamLast.show = false; wrapEl.querySelectorAll(".trow.tpass").forEach(el => el.classList.remove("tpass")); return; }
+  const rows = {};
+  wrapEl.querySelectorAll(".trow[data-tri]").forEach(el => { rows[Number(el.dataset.tri)] = el; });
+  const vis = Object.keys(rows).map(Number).sort((x, y) => x - y);
+  if (vis.length < 2) { beam.style.display = "none"; tripBeamLast.show = false; return; }
+  const times = tripBeamTimes(currentTrip, tstops);
+  const idx = times ? beamIdxOfTimes(vis.map(i => times[i]), Date.now()) : null;
+  const wr = wrapEl.getBoundingClientRect();
+  const cyc = i => { const r = rows[i].getBoundingClientRect(); return r.top + r.height / 2 - wr.top; };
+  const y0 = cyc(vis[0]), y1 = cyc(vis[vis.length - 1]);
+  // v1.6.17 Strahl-SPITZE = exakte GPS-Projektion: Der Strahl endet haargenau
+  // dort, wo sich die aktuelle Position zwischen den ZWEI naechsten Stationen
+  // geometrisch hinprojiziert (Abstands-Verhaeltnis, vor und zurueck mitlaufend,
+  // nicht mehr nur als Minimum zur Raum-Zeit-Prognose). Die Zeit entscheidet
+  // AUSSCHLIESSLICH in unsicheren Faellen: kein GPS, GPS weit abseits oder eine
+  // mehrdeutige Spur (Verlauf faehrt auf sich selbst zurueck, gleiche Linie
+  // wieder entgegen) - nur dann laeuft die Spitze zeitproportional (Raum-Zeit).
+  let geo = null;
+  if (gpsState === "on" && myPos) geo = dotSegBest(myPos, tripGeomSegs(wrapEl, tstops).segs);
+  const geoSolid = !!(geo && !geo.amb && geo.d <= TRIP_DOT_MAX_M);
+  let y = null, yT = null;
+  // v1.6.26 (Timo): Der Prognose-Strahl schreitet MIT DER UHR fort (Raum-Zeit-Prognose
+  // der Fahrt), unabhaengig von der eigenen Position. Die eigene GPS-Projektion kann ihn
+  // nur nach vorn schieben (wenn man selbst an Bord ist), niemals bremsen: Strahl-Spitze
+  // = Maximum aus GPS-Geometrie und Zeit-Fortschritt, wie im Gesamtfahrtverlauf.
+  if (idx != null) {
+    const far = Math.min(vis.length - 1, idx);   // Position im sichtbaren Index-Raum
+    const kk = Math.floor(far);
+    yT = cyc(vis[kk]);
+    if (kk + 1 < vis.length && far - kk > 0) yT += (far - kk) * (cyc(vis[kk + 1]) - yT);
+  }
+  if (geoSolid) {
+    const gr0 = rows[geo.i0].getBoundingClientRect();
+    const gy0 = gr0.top + gr0.height / 2 - wr.top;
+    y = gy0;
+    if (geo.i1 != null && rows[geo.i1]) {
+      const gr1 = rows[geo.i1].getBoundingClientRect();
+      y = gy0 + geo.f * (gr1.top + gr1.height / 2 - wr.top - gy0);
+    }
+  } else if (geo && yT == null) {
+    // keine projizierbare Zeit, aber GPS: Strahl folgt der Geometrie trotzdem
+    const gr0 = rows[geo.i0].getBoundingClientRect();
+    y = gr0.top + gr0.height / 2 - wr.top;
+    if (geo.i1 != null && rows[geo.i1]) {
+      const gr1 = rows[geo.i1].getBoundingClientRect();
+      y += geo.f * (gr1.top + gr1.height / 2 - wr.top - (gr0.top + gr0.height / 2 - wr.top));
+    }
+  }
+  if (yT != null) y = (y == null) ? yT : Math.max(y, yT);
+  if (y == null) { beam.style.display = "none"; tripBeamLast.show = false; wrapEl.querySelectorAll(".trow.tpass").forEach(el => el.classList.remove("tpass")); return; }
+  y = Math.max(y0, Math.min(y1, y));
+  // v1.6.23 (Timo): Port aus dem Gesamtfahrtverlauf - der Strahl aktiviert die
+  // Stationskreise STATIONSSYNCHRON, jeder Kreis genau im Moment des geometri-
+  // schen Passierens, vor und zurueck mitlaufend. EINE Farbe wie der Strahl.
+  vis.forEach(i => {
+    const r2 = rows[i].getBoundingClientRect();
+    rows[i].classList.toggle("tpass", (r2.top + r2.height / 2 - wr.top) <= y + 0.5);
+  });
+  // v1.6.75: "block" statt "" - die CSS-Grundregel steht auf display:none,
+  // ein leere Inline-Wert wuerde sie wieder durchlassen und den Strahl
+  // unsichtbar machen (Ursache: Strahl/Punkt erschienen nie im Einzelfahrtverlauf).
+  beam.style.display = "block";
+  beam.style.top = y0 + "px";
+  const beamH = Math.max(0, Math.round(y - y0));
+  beam.style.height = beamH + "px";
+  tripBeamLast = { show: true, top: y0, h: beamH };   // v1.6.76: Stand fuer den naechsten Re-Render merken
+}
+// v1.6.17: Stations-Segmente des sichtbaren Verlaufs (Zeilen-Koordinaten und
+// their stations) gemeinsam fuer Leuchtpunkt und Strahl: Eine Quelle, damit die
+// Spitze des Strahls und der Punkt immer dieselbe Position ausweisen.
+function tripGeomSegs(wrapEl, tstops) {
+  const rows = {};
+  wrapEl.querySelectorAll(".trow[data-tri]").forEach(el => { rows[Number(el.dataset.tri)] = el; });
+  const vis = Object.keys(rows).map(Number).sort((x, y) => x - y);
+  if (!vis.length) return { rows: rows, vis: vis, segs: [] };
+  const stopOf = i => (tstops[i] && tstops[i].lat != null) ? tstops[i] :
+    (stops.find(x => x.shortName === tstops[i].shortName) || dbStopOf(tstops[i].shortName));
+  const segs = [];
+  for (let k = 0; k < vis.length; k++) {
+    const a = stopOf(vis[k]);
+    const nb = k + 1 < vis.length ? vis[k + 1] : null;
+    const b = nb != null ? stopOf(nb) : null;
+    if (a && b) segs.push({ i0: vis[k], i1: nb, a: a, b: b });
+    else if (a && nb == null) segs.push({ i0: vis[k], i1: null, a: a, b: null });   // letzte sichtbare Zeile als Punkt-Anker
+  }
+  return { rows: rows, vis: vis, segs: segs };
+}
+function updateTripDot() {
+  const wrapEl = (busPanel && !busPanel.hidden) ? busPanel.querySelector(".trip") : null;
+  const dot = wrapEl && wrapEl.querySelector(".tripdot");   // v1.6.76: wird nicht mehr gerendert, Guard haelt die Funktion unschaedlich
+  if (!dot) return;
+  if (gpsState !== "on" || !myPos || !currentTrip || !currentTrip.stops || !busPanel || busPanel.hidden) {
+    dot.style.display = "none"; return;
+  }
+  const tstops = currentTrip.stops;
+  const geo0 = tripGeomSegs(wrapEl, tstops);
+  const rows = geo0.rows, vis = geo0.vis;
+  if (!vis.length) { dot.style.display = "none"; return; }
+  const best = dotSegBest(myPos, geo0.segs);
+  if (!best) { dot.style.display = "none"; return; }
+  if (best.d > TRIP_DOT_MAX_M) tripDotFar = true;      // unrealistisch weit weg: erst mal weg
+  else if (best.d < TRIP_DOT_NEAR_M) tripDotFar = false;
+  if (tripDotFar) { dot.style.display = "none"; return; }
+  const wrapR = wrapEl.getBoundingClientRect();
+  const r0 = rows[best.i0].getBoundingClientRect();
+  const y0 = r0.top + r0.height / 2 - wrapR.top;
+  let y = y0;
+  if (best.i1 != null) {
+    const r1 = rows[best.i1].getBoundingClientRect();
+    y = y0 + best.f * (r1.top + r1.height / 2 - wrapR.top - y0);
+  }
+  dot.style.display = "block";   // v1.6.75: "block" statt "" (CSS-Grundregel display:none wuerde sonst greifen)
+  dot.style.top = (y - 5) + "px";
+}
+// Punkt + Balken-Fuellung in der gewaehlten Route (nur Stile setzen):
+// Der Punkt wandert hinter den Abschnitts-Kreisen entlang der Gesamtroute -
+// rein geometrisch (naechstliegender Abschnitt per routeDotBest, Luftlinie),
+// unabhaengig vom Fortschritts-Zustand und von jeder Zeit-Plausibilitaet.
+// Zubringer-Wege zeigen die pinke Fuellung aus routeProgress, Bus-/Bahn-
+// Abschnitte seit v1.5.6 den hellblauen GPS-Strahl stationssynchron zur
+// Punkt-Position (inkl. Kreis-Aktivierung in aufgeklappten Verlaeufen).
+// ---------- Eine durchgehende Linie durch die gesammte Route ----------
+// Die Linie links laeuft von der Mitte des Start-Rings bis zur Mitte des
+// End-Rings OHNE Luecke (auch ueber Block-Abstaende und ausgeklappte
+// Verlaeufe hinweg): Basis dunkelpink, innerhalb ausgeklappter Verlaeufe
+// dunkelblau, weiche Farbgane an den Grenzen. Sie liegt als erstes Element
+// im .rtrail und dadurch unter Rail/Fuellung/Ringen/Zeilen; der Punkt
+// laeuft auf ihr entlang, ganz exakt dort, wo das GPS ihn sieht.
+function paintRouteSpine(wrapEl, baseCol) {
+  const spine = wrapEl.querySelector(".rtspine");
+  if (!spine) return;
+  const secs = wrapEl.querySelectorAll(".routesec[data-rsi]");
+  if (!secs.length) { spine.style.display = "none"; return; }
+  const wrapTop = wrapEl.getBoundingClientRect().top;
+  const top = secs[0].offsetTop + 10;                       // Mitte des Start-Rings
+  const lastEl = secs[secs.length - 1];
+  let bottom = Math.max(top, lastEl.offsetTop + lastEl.offsetHeight - 10);   // Mitte des End-Rings (ggf. unten bis zum Verlauf erweitert)
+  // Blaue Zone eines ausgeklappten Verlaufs = NUR dessen Stationen-Zeilen, von
+  // der Mitte des ersten bis zur Mitte des letzten blauen Kreises. Die Strecke
+  // DAZWISCHEN (Block-Abstand, Verlaufs-Kopf, Legende) ist die Verbindungs-
+  // Strecke: dort laeuft der weiche Farbverlauf von der pinken Basis bis zum
+  // ersten Kreis (und unten zurueck zum naechsten Ring) - die Linie bleibt
+  // durchgehend, der Farbwechsel passiert graduell auf genau dieser Strecke.
+  const zones = [];
+  wrapEl.querySelectorAll(".trip").forEach(t => {
+    const rows = t.querySelectorAll(".trow");
+    if (!rows.length) return;
+    const f = rows[0].getBoundingClientRect(), l = rows[rows.length - 1].getBoundingClientRect();
+    const b0 = Math.max(top, f.top - wrapTop + f.height / 2);
+    const b1 = Math.max(b0, l.top - wrapTop + l.height / 2);
+    // Eingebetteter Verlauf (v1.3.16: Trip-Block liegt INNERHALB des Abschnitts,
+    // zwischen Linien-Zeile und Anastation): Der pinke Strang laeuft durch den
+    // eigenen Abschnitt hindurch, die Anastation gehoert zur blauen Zone.
+    const inner = !!(t.parentElement && t.parentElement.classList && t.parentElement.classList.contains("routesec"));
+    const prev = t.previousElementSibling;
+    const railEnd = (!inner && prev && prev.classList.contains("routesec"))
+      ? prev.offsetTop + prev.offsetHeight - (prev.classList.contains("rtlast") ? 10 : 0)
+      : b0;   // pinke Leiste endet am Abschnitt; eingebettet: Wechsel direkt am ersten Kreis
+    const next = t.nextElementSibling;
+    // dn = Ring-Mitte des Folge-Abschnitts: dahinter laeuft der FarbVerlauf
+    // zurueck von blau zu pink; eingebettete Verlaeufe nehmen den Ring aus dem
+    // Folge-Block des eigenen Abschnitts; ohne Folge-Abschnitt endet die Linie
+    // am Anastations-Kreis (die Route endet dort visuell)
+    let ringY = null;
+    if (inner) {
+      const sib = t.parentElement.nextElementSibling;
+      ringY = (sib && sib.classList && sib.classList.contains("routesec")) ? sib.offsetTop + 10 : null;
+    } else if (next && next.classList.contains("routesec")) {
+      ringY = next.offsetTop + 10;
+    }
+    let b1e = b1;
+    if (inner && next && (next.classList.contains("rtstop") || next.classList.contains("rtalight"))) {   // v1.6.5: Ausstiegs-Zeile statt rtstop
+      const rr = next.getBoundingClientRect();
+      b1e = Math.max(b1, rr.top - wrapTop + rr.height / 2);   // Anastation: blaue Zone bis zu ihrem Kreis
+    }
+    zones.push({ up: railEnd, b0: b0, b1: b1e, dn: ringY, inner: inner });
+    if (ringY == null) bottom = Math.max(bottom, b1e);
+  });
+  const H = bottom - top;
+  const P = baseCol || "#3b1631", B = "#1e3a5f";   // v1.4.12: MM-Reiter zeichnet die Basis in Gruen
+  const parts = [];
+  let cur = 0;
+  const push = (col, px) => {
+    px = Math.max(0, Math.min(H, px));
+    if (px < cur) px = cur;
+    parts.push(col + " " + Math.round(px) + "px");
+    cur = px;
+  };
+  push(P, 0);
+  for (const z of zones) {
+    push(P, z.up);       // pinke Basis bis zum Ende der pinken Leiste
+    push(B, z.b0);       // Verbindungs-Strecke: gradueller Farbverlauf pink -> blau
+    push(B, z.b1);       // blaue Zone durch die Stationen-Zeilen des Verlaufs
+    if (z.inner) push(P, z.b1 + 2);   // v1.6.5: nach dem blauen Anastations-Strich direkt dunkelpink weiter (kein Fade, keine Luecke)
+    else if (z.dn != null) push(P, z.dn);   // und zurueck: blau -> pink bis zum Ring des Folge-Abschnitts
+  }
+  push(P, H);
+  spine.style.top = top + "px";
+  spine.style.height = H + "px";
+  spine.style.background = "linear-gradient(to bottom, " + parts.join(", ") + ")";
+  spine.style.display = "block";   // v1.6.75: "block" statt "" (CSS-Grundregel display:none wuerde sonst greifen)
+}
+// v1.6.11: Zeit-Fortschritt der GEWÄHLTten Route (Raum-Zeit): Der Strahl auf
+// Bus-/Bahn-Abschnitten läuft zeitproportional zwischen zwei Stationen weiter,
+// gekoppelt an die projizierten Passage-Zeiten (Live-Ist > Plan + Raum-Zeit-Delay
+// der Abschnitts-Beobachtung) – v1.6.17 triff-er nur noch ohne sicheres GPS. Rückgabe { si, idx, n, f } (f = 0..1 im laufenden Abschnitt)
+// bzw. { si, f: 1 } (letzter jny-Abschnitt vollständig gefahren) oder null.
+function rrTimePos(rc) {
+  if (!rc || !rc.con || !rc.con.secs) return null;
+  const nowMs = Date.now();
+  let done = null;
+  for (let si = 0; si < rc.con.secs.length; si++) {
+    const sec = rc.con.secs[si];
+    if (!sec || sec.kind !== "jny") continue;
+    const src = (rc.secOpen && rc.secOpen[si] && sec.extStops && sec.extStops.length) ?
+      sec.extStops : (sec.stops || []);
+    if (!src.length) continue;
+    const we = sztWatch.get("s|" + (sec.jid || (sec.line + "|" + sec.from + "|" + (sec.dep || ""))));
+    const dUse = we && nowMs - we.ts <= 10 * 60 * 1000 ? we.delay : 0;
+    const tt = src.map(st => {
+      if (st.dR || st.aR) return hhmmAbsMs(st.dR || st.aR);
+      const p = (st.dS || st.aS) ? hhmmAbsMs(st.dS || st.aS) : null;
+      return p != null ? p + (dUse || 0) * 60000 : null;
+    });
+    const idx = beamIdxOfTimes(tt, nowMs);
+    if (idx == null) continue;   // Abschnitt planmäßig/raumzeitlich noch nicht begonnen
+    if (idx >= src.length - 1) { done = si; continue; }   // vollständig gefahren: Strahl voll
+    return { si, idx, n: src.length, f: idx / (src.length - 1) };
+  }
+  return done != null ? { si: done, idx: null, n: 0, f: 1 } : null;
+}
+// v1.5.6: Stationskreise in aufgeklappten Verlaufen der gewaehlten Route
+// aktivieren: Der hellblaue GPS-Strahl auf dem Bus-/Bahn-Abschnitt fuellt die
+// dunkelblaue Leiste; jede Stations-Zeile, deren Kreis-Mitte der Strahl erreicht
+// oder schon ueberschritten hat, bekommt die Klasse rtpass (Kreis hellblau
+// gefuellt). Vollstaendig gefahrene Abschnitte aktivieren alle ihre Kreise,
+// kommende keinen; ohne Punkt-Position (kein GPS) uebernimmt seit v1.6.11 der
+// Raum-Zeit-Fortschritt (tp) die Aktivierung, nur ohne jede Prognose raeumt
+// der Ticker alle ab.
+function rtPassCircles(wrapEl, y, dotSi, tp) {
+  const wTop = wrapEl.getBoundingClientRect().top;
+  wrapEl.querySelectorAll(".trip[data-rtsi]").forEach(tripEl => {
+    const si = Number(tripEl.dataset.rtsi);
+    const fill = wrapEl.querySelector('.rfill[data-rsi="' + si + '"]');
+    const leg = fill && fill.parentElement;
+    let passY = null;
+    if (y != null && dotSi != null && leg) {
+      const legR = leg.getBoundingClientRect();
+      const top = legR.top - wTop;
+      if (si < dotSi) passY = top + legR.height;   // Abschnitt komplett gefahren: alle Kreise aktiv
+      else if (si === dotSi) passY = top + legR.height *
+        Math.max(0, Math.min(1, (y - top) / Math.max(1, legR.height)));   // laufend: exakt bis zur Punkt-Position
+    }
+    // v1.6.11: Raum-Zeit-Fortschritt (ohne oder neben GPS): Der Strahl läuft
+    // mindestens bis zum zuletzt Zeitpunkt-passierten Kreis; die Kreise folgen
+    // dieser Position (Zeilen gleichmäßig über die Leistenhöhe verteilt).
+    if (tp != null && leg && si <= tp.si) {
+      const legR2 = leg.getBoundingClientRect();
+      const top2 = legR2.top - wTop;
+      let fy = null;
+      if (si < tp.si) fy = top2 + legR2.height;
+      else if (si === tp.si) fy = top2 + legR2.height * Math.max(0, Math.min(1, tp.f));
+      if (fy != null && (passY == null || fy > passY)) passY = fy;
+    }
+    tripEl.querySelectorAll(".trow[data-rsst]").forEach(row => {
+      const r = row.getBoundingClientRect();
+      const cy = r.top + r.height / 2 - wTop;
+      row.classList.toggle("rtpass", passY != null && cy <= passY + 0.5);
+    });
+    // v1.6.16: Hellblauer Fortschritts-Strahl INNERHALB des aufgeklappten
+    // Verlaufs: Jede Stationszeile zeichnet ein eigenes, deckendes Leisten-
+    // Segment (.trow::before) ueber der Abschnitts-Fuellung, der Strahl-
+    // Fortschritt ware dort unsichtbar. Der eigene Strahl (.rttripfill)
+    // fuellt jetzt von der Mitte des ersten bis zur Mitte des letzten
+    // Stations-Kreises, stationssynchron bis zu derselben Position, die auch
+    // die Kreise aktiviert (v1.6.17: allein die GPS-Projektion, wenn sie sicher
+    // ist, sonst der Raum-Zeit-Fortschritt); die Kreise bleiben darueber.
+    const tf = tripEl.querySelector(".rttripfill");
+    const rws = tripEl.querySelectorAll(".trow[data-rsst]");
+    if (tf && rws.length >= 2) {
+      const tR2 = tripEl.getBoundingClientRect();
+      const fR2 = rws[0].getBoundingClientRect(), lR2 = rws[rws.length - 1].getBoundingClientRect();
+      const ty0 = fR2.top + fR2.height / 2 - tR2.top;
+      const ty1 = lR2.top + lR2.height / 2 - tR2.top;
+      const tpy = passY == null ? null : passY - (tR2.top - wTop);
+      tf.style.top = ty0 + "px";
+      const tfH = (tpy == null ? 0 : Math.max(0, Math.min(ty1, tpy) - ty0));
+      tf.style.height = tfH + "px";
+      routeTFFillLast[si] = { top: ty0, h: tfH };   // v1.6.76: Stand fuer den naechsten Re-Render merken
+    }
+  });
+}
+function updateRouteDots() {
+  const wrapEl = (routePanel && !routePanel.hidden) ? routePanel.querySelector(".rtrail") : null;
+  if (!wrapEl) return;
+  paintRouteSpine(wrapEl);   // durchgehende Linie unabhaengig vom GPS zeichnen
+  const dot = wrapEl.querySelector(".rtdot");
+  const rc = routeChosen[routeActive];
+  if (!rc) { if (dot) dot.style.display = "none"; return; }
+  const pos = (gpsState === "on" && myPos) ? myPos : null;
+  const pr = routeProgress(rc, pos, Date.now());
+  // v1.6.7: Nur die Zubringer-Strahlen fuellen sich aus routeProgress (GPS-Meter
+  // gegen echte Weglaenge). Die Bus-/Bahn-Strahlen (jny) verwaltet diese
+  // Schleife NICHT mehr: Sie folgen weiter unten rein geometrisch der
+  // GPS-Projektion - stationssynchron, auch rueckwaerts, auch wenn der
+  // Leuchtpunkt gerade unsichtbar ist - und behalten bei kurzen GPS-Aussetzern
+  // ihre letzte Stellung, statt auf den monotonen (bei fehlenden
+  // Halte-Koordinaten eingefrorenen) Zustand zurueckzuspringen.
+  wrapEl.querySelectorAll(".rfill[data-rsi]").forEach(el => {
+    const si0 = Number(el.dataset.rsi);
+    if (rc.con.secs[si0] && rc.con.secs[si0].kind === "jny") return;
+    const f = pr.fills[si0];
+    el.style.height = ((f == null ? 0 : Math.max(0, Math.min(1, f))) * 100) + "%";
+  });
+  // v1.6.11/v1.6.17: Raum-Zeit-Fortschritt: Der Strahl auf Bus-/Bahn-
+  // Abschnitten laeuft zeitproportional weiter, gekoppelt an die projizierte
+  // Passage-Zeit (Live-Ist bzw. Plan + beobachteter Verspaetung). VOR v1.6.17
+  // war das ein MINIMUM ueberall; jetzt entscheidet die Zeit nur noch ohne
+  // GPS / weit abseits / mehrdeutiger Spur (geomOk unten), mit sicherem GPS
+  // ueberschreibt die exakte Geometrie-Projektion diese Werte.
+  const tp = rrTimePos(rc);
+  const rtTimeFrac = si => (tp == null ? null : si < tp.si ? 1 : si === tp.si ? tp.f : null);
+  wrapEl.querySelectorAll(".rfill[data-rsi]").forEach(el => {
+    const siT = Number(el.dataset.rsi);
+    if (!rc.con.secs[siT] || rc.con.secs[siT].kind !== "jny") return;
+    const fT = rtTimeFrac(siT);
+    if (fT == null) return;
+    el.style.height = (Math.max(0, Math.min(1, fT)) * 100) + "%";
+  });
+  const saveFills = () => {   // v1.6.76: Hoehen fuer den naechsten Re-Render merken (vor jedem early return und am Ende)
+    wrapEl.querySelectorAll(".rfill[data-rsi]").forEach(el => {
+      if (el.style.height) routeFillLast[Number(el.dataset.rsi)] = el.style.height;
+    });
+  };
+  saveFills();
+  if (!dot) return;
+  if (pos) {
+    // Punkt rein geometrisch ueber die GESAMTE Route (routeDotBest): Der
+    // Fortschritts-Zustand pr (Balkenfuellung, Committen) bleibt davon
+    // unberuehrt; der Punkt selbst braucht keine Zeit-Plausibilitaet.
+    // Aufruf mit laufendem Abschnitt (Kleberei am Umstieg) und
+    // Erweiterungs-Stationen fuer aufgeklappte Laeufe: Die Punkt-Laufbahn rechnet dann ueber
+    // den ganzen Lauf, passend zu den sichtbaren Zeilen.
+    const best = routeDotBest(rc.con.secs, pos, pr.cur != null ? pr.cur : null,
+      si => {
+        const s2 = rc.con.secs[si];
+        return (rc.secOpen && rc.secOpen[si] && s2 && s2.extStops && s2.extStops.length) ? s2.extStops : null;
+      });
+    if (best) {
+      if (best.d > TRIP_DOT_MAX_M) routeDotFar = true;    // unrealistisch weit weg
+      else if (best.d < TRIP_DOT_NEAR_M) routeDotFar = false;
+    }
+    // v1.6.17: Ist die Geometrie SICHER (GPS nah dran UND keine Mehrdeutigkeit),
+    // ist sie die einzige Quelle des Strahls - die Spitze zeigt die exakte
+    // Projektions-Position, vor und zurueck, auch rueber um Sekunden. Zeit
+    // (rrTimePos) entscheidet nur noch ohne GPS, bei weitem Abseits-Stand oder
+    // im mehrdeutigen Fall (gleiche Linie/Spur zurueck). Frueher war der
+    // Zeit-Fortschritt ein MINIMUM ueberall: Die Spitze lief der Uhr vor und
+    // stand nicht mehr dort, wo man wirklich war.
+    const geomOk = !!(best && !best.amb && best.d <= TRIP_DOT_MAX_M);
+    // v1.6.7: Strahl-POSITION und PUNKT-Sichtbarkeit sind entkoppelt: Die
+    // Projektionshoehe y laeuft IMMER mit dem GPS mit - vorwaerts wie
+    // rueckwaerts, auch wenn der Leuchtpunkt wegen der Abstands-Hysterese
+    // gerade ausgeblendet ist oder ein Abschnitt keine Halte-Koordinaten hat
+    // (dann traegt der from/to-Fallback des Punktes die Projektion). Der
+    // hellblaue GPS-Strahl unten zeigt damit staendig die echte Position in
+    // der Route und friert nie wieder ein; nur der Punkt selbst und die
+    // Stationskreise bleiben an die Hysterese gekoppelt.
+    const secEl = best != null ?
+      wrapEl.querySelector('.routesec[data-rsi="' + best.si + '"]') : null;
+    const wrapTop = wrapEl.getBoundingClientRect().top;
+    const y = (() => {
+      if (!secEl) return null;
+      // Aufgeklappter Verlauf eines Bus-/Bahn-Abschnitts: Die Position laeuft
+      // STATIONSSYNCHRON zwischen den Stationszeilen, sie nimmt jeden Kreis
+      // der Liste genau im Moment des geometrischen Passierens mit (Segment-
+      // Index aus polyFrac passt 1:1 auf die Zeilen-Nummerierung data-rsst).
+      if (best.seg != null && rc.secOpen && rc.secOpen[best.si]) {
+        const tripEl = wrapEl.querySelector('.trip[data-rtsi="' + best.si + '"]');
+        if (tripEl) {
+          const rows = tripEl.querySelectorAll(".trow[data-rsst]");
+          if (rows.length >= 2) {
+            const cyc = el => { const r = el.getBoundingClientRect(); return r.top + r.height / 2 - wrapTop; };
+            const k = Math.max(0, Math.min(rows.length - 2, best.seg.k));
+            return cyc(rows[k]) + best.seg.sub * (cyc(rows[k + 1]) - cyc(rows[k]));
+          }
+        }
+      }
+      // Track-Anker = Ringmitten der Abschnitte in DOM-Reihenfolge; die
+      // Position laeuft lueckenlos von Ring zu Ring (Zubringer ohne Kreis:
+      // gleiche Hoehe, der Anschluss-Strich sitzt dort, wo vorher der Ring saß)
+      const start = secEl.offsetTop + 10;                       // Ring-Mitte oben (Start-/Umsteige-Punkt)
+      const nextEl = wrapEl.querySelector('.routesec[data-rsi="' + (best.si + 1) + '"]');
+      const end = nextEl ? (nextEl.offsetTop + 10)             // naechster Umsteige-Ring
+                         : (secEl.offsetTop + secEl.offsetHeight - 10);   // End-Ring des letzten Abschnitts
+      return start + best.frac * Math.max(0, end - start);
+    })();
+    // v1.5.6/v1.6.7: Hellblauer GPS-Strahl auf Bus-/Bahn-Abschnitten: Die
+    // Fuellung folgt STATIONSSYNCHRON der Projektion (vollstaendig gefahrene
+    // Abschnitte voll, kommende leer, der laufende exakt bis zur Position),
+    // aufgeklappte Verlaeufe eingeschlossen, Rueckwaertsbewegung erwuenscht.
+    // Die Zubringer-Wege behalten ihre pinke Fuellung aus routeProgress.
+    if (y != null && geomOk) {   // v1.6.17: nur mit sicherer Geometrie; sonst bleibt der Zeit-Fortschritt (oder der Strahl ehrlich leer)
+      const wt2 = wrapEl.getBoundingClientRect().top;
+      wrapEl.querySelectorAll(".rfill[data-rsi]").forEach(el => {
+        const si2 = Number(el.dataset.rsi);
+        if (!rc.con.secs[si2] || rc.con.secs[si2].kind !== "jny") return;
+        const leg2 = el.parentElement;
+        if (!leg2) return;
+        const legR2 = leg2.getBoundingClientRect();
+        const top2 = legR2.top - wt2;
+        let f2;
+        if (si2 < best.si) f2 = 1;
+        else if (si2 === best.si) f2 = (y - top2) / Math.max(1, legR2.height);
+        else f2 = 0;
+        const fT = geomOk ? null : rtTimeFrac(si2);   // v1.6.17: Zeit nur noch im unsicheren Fall, sonst reine GPS-Geometrie
+        if (fT != null && fT > f2) f2 = fT;
+        el.style.height = (Math.max(0, Math.min(1, f2)) * 100) + "%";
+      });
+      saveFills();
+    }
+    // Leuchtpunkt und Stationskreise: nur wenn eine Position vorliegt UND die
+    // Abstands-Hysterese ihn zulaesst - der Strahl laeuft trotzdem weiter.
+    if (y != null && !routeDotFar) {
+      // Farbübergang des Punkts: auf der pinken Route-Linie leuchtet er pink,
+      // innerhalb eines ausgeklappten blauen Verlaufs färbt er sich blau
+      // (die CSS-Transition blendet den Wechsel weich über)
+      let inTrip = false;
+      wrapEl.querySelectorAll(".trip").forEach(t => {
+        const r = t.getBoundingClientRect();
+        if (y >= r.top - wrapTop - 6 && y <= r.bottom - wrapTop + 6) inTrip = true;
+      });
+      // v1.5.6: Auf Bus-/Bahn-Abschnitten laeuft der Punkt auf dem neuen
+      // blauen Strahl, deshalb leuchtet er dort immer hellblau (auch wenn der
+      // Verlauf gerade eingeklappt und kein .trip-Block im Spiel ist)
+      dot.classList.toggle("rtblue", inTrip ||
+        !!(rc.con.secs[best.si] && rc.con.secs[best.si].kind === "jny"));
+      dot.style.display = "none";   // v1.6.76 (Timo): kein gefuellter Punkt am Strahl-Ende mehr, nur der Strahl (Kreise weiter stationssynchron)
+      dot.style.top = (y - 5) + "px";
+      rtPassCircles(wrapEl, y, best.si, geomOk ? null : tp);   // v1.6.17 Stationskreise + Verlaufs-Strahl: sichere Geometrie entscheidet allein
+      saveFills();
+    } else { dot.style.display = "none"; rtPassCircles(wrapEl, null, null, tp); }
+  } else { routeDotFar = false; dot.style.display = "none"; rtPassCircles(wrapEl, null, null, tp); }
+  saveFills();
+}
+
+function rtJnyHTML(sec, tail, attrs, pre, cls, stopsHTML, lineAttrs) {   // Bus-/Bahn-Abschnitt: im Look der
+  // Stations-Listings (blaues Linien-Schild, Richtung, +/- min) statt einem Einzeiler;
+  // aufgeklappter Verlauf (stopsHTML) schiebt sich ZWISCHEN Linien-Zeile und Anastation;
+  // lineAttrs (v1.5.6) legt den Auf-/einklapp-Schalter auf die Linien-Zeile selbst
+  return '<div class="routesec rtjny' + (cls ? " " + cls : "") + '"' + (attrs || "") + ">" + (pre || "") +
+    '<div class="rtstop">ab ' + rtStopNameHTML(sec.from, sec) + " " + escapeHtml(sec.dep || "–") +
+    rtDelaySpan(sec.depDelay) + "</div>" +
+    '<div class="rtline"' + (lineAttrs || "") + '><span class="rtbadge">' + escapeHtml(sec.line || "?") + "</span> → " +
+    escapeHtml(sec.dir || "?") +
+    ' <span class="rtsmall rtpa" title="' +
+      (sec.depP && sec.dep && sec.depP !== sec.dep ?
+        "Gep. = geplante Abfahrt, Aktuell = Echtzeit-Abfahrt; dahinter die Verspätung (+ rot / zu frueh blau / puenktlich gruen)" :
+        "Geplante Abfahrt dieses Abschnitts (keine Echtzeit-Zielzeit vorhanden: Soll-Fahrplan oder kein Echtzeit-Chip)") +
+      '">Gep. ' + escapeHtml(sec.depP || sec.dep || "–") +
+    (sec.depP && sec.dep && sec.depP !== sec.dep ?
+      ' · Aktuell ' + escapeHtml(sec.dep) + rtDelaySpan(sec.depDelay) :
+      (sec.depDelay != null && sec.depDelay !== 0 ? rtDelaySpan(sec.depDelay) : "")) + "</span>" +
+    (tail || "") + "</div>" +
+    (stopsHTML || "") +
+    '<div class="rtstop">an ' + rtStopNameHTML(sec.to, sec) + " " + escapeHtml(sec.arr || "–") +
+    rtDelaySpan(sec.arrDelay) + "</div>" +
+    "</div>";
+}
+// v1.6.5: Spalten "Gep." / "Aktuell" / Abweichung einer Zeile im Gesamtfahrts-
+// verlauf der gewaehlten Route, gleiches Bild wie der Fahrtverlauf einer
+// einzelnen Linie: geplante Uhrzeit, daneben die aktuelle Uhrzeit (Echtzeit;
+// ohne Echtzeit der Fahrplan, als kursive blendende ≈-Zeit die Raum-Zeit-
+// Prognose, sobald die App die Fahrt beobachtet), dahinter der Abweichungs-
+// Chip (+ rot, zu frueh blau, puenktlich gruen; die Raum-Zeit-Variante gelb
+// ab 1, rot ab 5 Minuten). isDep = Abfahrts- statt Ankunfts-Seite des Abschnitts.
+function rtTimeCols(sec, isDep, w) {
+  const P = isDep ? (sec.depP || sec.dep) : (sec.arrP || sec.arr);
+  const R = isDep ? sec.dep : sec.arr;
+  const dFix = isDep ? sec.depDelay : sec.arrDelay;
+  const rt = P != null && R != null && R !== P;
+  let akt = escapeHtml(rt ? R : (P || "–"));
+  let delay = "";
+  if (rt)
+    delay = rtDelaySpan(dFix != null ? dFix : sztWrapDiff(hhmmToMin(R), hhmmToMin(P)));
+  else if (dFix != null && dFix !== 0)
+    delay = rtDelaySpan(dFix);
+  else if (P && w && w.delay != null) {
+    const pMin = hhmmToMin(P);
+    if (pMin != null) {
+      const pet = pMin + w.delay;
+      if (sztWrapDiff(pet, sztNowMin()) >= -1) {
+        delay = " " + sztWatchChipHTML(w.delay);
+        if (w.delay !== 0) akt = sztBlend(P, "≈" + sztClockOf(pet));
+      }
+    }
+  }
+  // v1.6.28 (Timo): Auch MIT Echtzeit immer im Wechsel mit der kursiven Raum-Zeit-
+  // Prognose, wenn die Fahrt beobachtet ist - einheitlich bei allen Zeilen.
+  if (rt && P && w && w.delay != null) {
+    const pMin2 = hhmmToMin(P);
+    const pet2 = pMin2 == null ? null : pMin2 + w.delay;
+    if (pet2 != null && sztWrapDiff(pet2, sztNowMin()) >= -1) {
+      akt = sztBlend(R, "≈" + sztClockOf(pet2));
+      delay = sztChipBlend(dFix != null ? dFix : sztWrapDiff(hhmmToMin(R), hhmmToMin(P)), w.delay);
+    }
+  }
+  return { gep: escapeHtml(P || "–"), akt: akt, delay: delay };
+}
+// v1.6.5: Bus-/Bahn-Abschnitt der gewaehlten Route im Zeilen-Schema des
+// Einzelfahrtsverlaufs: Einstiegs-Zeile (klappt den Haltestellen-Verlauf auf
+// und zu) und Ausstiegs-Zeile, dazwischen schiebt sich der bekannte blaue
+// Stations-Verlauf; der letzte Abschnitt traegt den "da in"-Countdown am Ziel.
+function rtLegSecHTML(rc, c, sec, si, lastLeg, legCls, rail, stopsHTML) {
+  const open = !!rc.secOpen[si];
+  const w = sztSecWatch(sec, sec.stops, false, null, null);   // Raum-Zeit-Beobachtung wie beim zugeklappten Chip (v1.6.4)
+  const depC = rtTimeCols(sec, true, w);
+  const arrC = rtTimeCols(sec, false, w);
+  // Countdown der Einstiegs-Zeile = Moment der Abfahrt (erster Abschnitt:
+  // echter Aufbruch inklusive Zubringer aus der Karte, spätere: Echtzeit-Abfahrt)
+  const boardMs = si === 0 && c.depAbsMs != null ? c.depAbsMs : hhmmAbsMs(sec.dep);
+  const depCd = routeCdChipHTML(boardMs, "los in ", " min", null);
+  const arrCd = lastLeg ? routeCdChipHTML(c.arrAbsMs != null ? c.arrAbsMs : hhmmAbsMs(sec.arr || c.arr), "da in ", " min", "angekommen") : "";
+  return '<div class="routesec rtjny' + (legCls ? " " + legCls : "") + '" data-rsi="' + si + '">' + rail +
+    '<div class="rtprow' + (open ? " rton" : "") + '" data-rtsec="' + si + '" title="' +
+      (open ? "Fahrtverlauf dieses Abschnitts einklappen" : "Fahrtverlauf dieses Abschnitts aufklappen (Antippen; Haltestellen zwischen Einstiegs- und Ausstiegs-Zeile)") + '">' +
+      '<span class="tgep" title="Geplante Abfahrt an der Einstiegshaltestelle (Soll-Fahrplan)">' + depC.gep + '</span>' +
+      '<span class="takt" title="Aktuelle Abfahrt (Echtzeit; ohne Echtzeit Fahrplan, kursiv ≈ = Raum-Zeit-Prognose aus dem beobachteten Verlauf)">' + depC.akt + '</span>' +
+      depC.delay + depCd +
+      '<span class="rtnamev"><span class="rtbadge">' + escapeHtml(sec.line || "?") + '</span> → ' + escapeHtml(sec.dir || "?") +
+        ' <span class="rtnsub">· ab ' + escapeHtml(sec.from || "?") + '</span></span>' +
+      bikeSecBtnHTML(sec, si) +
+    '</div>' +
+    (stopsHTML || "") +
+    '<div class="rtprow rtalight" title="Ankunft am Ausstieg' + (lastLeg ? " = Ziel" : "") + '">' +
+      '<span class="tgep" title="Geplante Ankunft an der Ausstiegshaltestelle">' + arrC.gep + '</span>' +
+      '<span class="takt" title="Aktuelle Ankunft (Echtzeit; ohne Echtzeit Fahrplan, kursiv ≈ = Raum-Zeit-Prognose)">' + arrC.akt + '</span>' +
+      arrC.delay + arrCd +
+      '<span class="rtnamev">· an ' + escapeHtml(sec.to || "?") +
+        (lastLeg ? ' <span class="rtnsub">🏁 Ziel</span>' : "") + '</span>' +
+    '</div></div>';
+}
+// v1.6.27 (Timo, 26.11.2026): Verspaetung der ERSTEN Fahrt wirkt auf den Aufbruch.
+// Die Verbindung kennt die Verspaetung aus zwei Quellen: Echtzeit der TripSearch
+// (dep/depP-Differenz, in depAbsMs gegen depAbsMsP) und die Raum-Zeit-Beobachtung
+// der Fahrt (sztSecWatch, dieselbe Digest-Quelle wie die +/-Chips im Verlauf).
+// Effektiv zaehlt das MAXIMUM beider. Eine Verspaetung schiebt den Aufbruch
+// (erster Zubringer-Fussweg, Countdown im Kopf und Unter-Reiter) nach hinten;
+// der planmaessige Aufbruch bleibt als "sonst"-Fallback im Hinweis-Chip stehen,
+// weil die Fahrt die Verspaetung bis zur Einstiegs-Haltestelle ja noch aufholen kann.
+function routeStartEff(c) {
+  if (!c || !c.secs) return null;
+  let fj = null;
+  for (const s of c.secs) if (s && s.kind === "jny") { fj = s; break; }
+  if (!fj) return null;
+  const known = (c.depAbsMs != null && c.depAbsMsP != null) ?
+    Math.round((c.depAbsMs - c.depAbsMsP) / 60000) : null;   // Echtzeit-Verspaetung der Verbindung selbst
+  let watch = null;
+  try { const w = sztSecWatch(fj, fj.stops, false, null, null); if (w && w.delay != null) watch = w.delay; } catch (e) {}
+  let dly = known;
+  if (watch != null && (dly == null || watch > dly)) dly = watch;
+  if (dly == null || dly < 1) return null;   // keine / nur fruehe Verspaetung: nichts zu verschieben
+  const planMs = c.depAbsMsP != null ? c.depAbsMsP :
+    (c.depAbsMs != null ? c.depAbsMs - (known || 0) * 60000 : null);
+  if (planMs == null || c.depAbsMs == null) return null;
+  const shift = Math.max(0, dly - (known || 0));   // ueber die Verbindung-Echtzeit hinaus (z. B. nur beobachtet)
+  return { dly: dly, planMs: planMs, effMs: c.depAbsMs + shift * 60000, shiftMin: shift };
+}
+// Hinweischip hinter Aufbruchs-Countdown und erstem Fussweg:
+// "(... +X min, sonst in Y min)" - X = aktuelle Verspaetung der ersten Fahrt,
+// Y = Countdown zum PLANMAESSIGEN Aufbruch (falls die Verspaetung bis zur
+// Einstiegs-Haltestelle aufgeholt wird).
+function routeStartDelayChipHTML(e) {
+  if (!e) return "";
+  const yMs = e.planMs - Date.now();
+  const y = yMs > 0 ? Math.round(yMs / 60000) : 0;
+  return ' <span class="rtxm rtdly" title="Die erste Fahrt dieser Verbindung hat aktuell ' + e.dly +
+    ' min Verspaetung: Der Aufbruch rueckt entsprechend nach hinten (gelbe Zahl dahinter = Moment des Aufbruchs). ' +
+    'Holt die Fahrt die Verspaetung bis zur Einstiegs-Haltestelle wieder auf, gilt die planmaessige Zeit: ' +
+    'dann ' + (y > 0 ? 'in ' + y + ' min' : 'jetzt') + ' los.">(⚠ +' + e.dly + ' min, sonst ' +
+    (y > 0 ? 'in ' + y + ' min' : 'jetzt') + ')</span>';
+}
+// v1.6.5: Zubringer-/Weg-Abschnitt (Fuß, Rad, Roller) im selben Zeilen-Schema:
+// Gep./Aktuell = Beginn des Wegs (zu Hause inklusive Zubringer-Verrechnung,
+// spaeter am Umstieg: Ankunft des vorherigen Fahr-Abschnitts), Countdown =
+// Moment des Losgehens (naechste Echtzeit-Abfahrt minus Wegzeit, am Ziel-
+// Zubringer der letzte Fahrzeug-Ausstieg), Name = Wegart, Dauer, Strecke.
+function rtWalkSecHTML(c, sec, si, lastLeg, rail) {
+  let tP = null, tR = null, cdMs = null, prevJny = null;
+  const sEff = si === 0 ? routeStartEff(c) : null;   // v1.6.27: Verspaetung der ersten Fahrt verschiebt den Aufbruch
+  if (si === 0) {
+    tP = c.depP || c.dep;
+    tR = (c.depP != null && c.dep != null && c.dep !== c.depP) ? c.dep : null;
+    cdMs = c.depAbsMs;
+    if (sEff) {
+      if (sEff.shiftMin > 0) tR = hhmmShift(tP, sEff.dly);   // angepasste Aufbruchszeit: Plan-Aufbruch plus Verspaetung
+      cdMs = sEff.effMs;   // Countdown auf den verspaetungsbereinigten Aufbruch
+    }
+  } else {
+    for (let j = si - 1; j >= 0; j--) if (c.secs[j].kind === "jny") { prevJny = c.secs[j]; break; }
+    if (prevJny) {
+      tP = prevJny.arrP || prevJny.arr;
+      tR = (prevJny.arrP != null && prevJny.arr != null && prevJny.arr !== prevJny.arrP) ? prevJny.arr : null;
+    }
+    let nextJny = null, waitMin = sec.mins || 0;
+    for (let j = si + 1; j < c.secs.length; j++) {
+      const s2 = c.secs[j];
+      if (s2.kind === "jny") { nextJny = s2; break; }
+      waitMin += s2.mins || 0;   // Folgewege bis zum naechsten Zustieg frisst dieselbe Aufbruchs-Restzeit
+    }
+    if (nextJny) {
+      const bMs = hhmmAbsMs(nextJny.dep);
+      cdMs = bMs != null ? bMs - waitMin * 60000 : null;
+    } else if (prevJny) cdMs = null;   // v1.6.28 (Timo): Ziel-Zubringer OHNE los-Countdown - man kann eh erst beim Ausstieg aufbrechen; die Ankunft unten ist korrigiert
+  }
+  const nm = (sec.mins != null ? sec.mins : "?") + " min" +
+    (sec.distM != null ? " · " + escapeHtml(formatDist(sec.distM)) : "") +
+    ((sec.from || "?") !== "?" || (sec.to || "?") !== "?" ?
+      " · " + escapeHtml(sec.from || "Start") + " → " + escapeHtml(sec.to || "Ziel") : "");
+  const tt = (sec.sfx ? escapeHtml(sec.sfx) + " · " : "") +
+    "Weg-Abschnitt ohne Fahrplan-Uhr: Gep./Aktuell = Beginn des Wegs, Countdown = Moment des Aufbruchs";
+  return '<div class="routesec' + (lastLeg ? " rtlast" : "") + '" data-rsi="' + si + '">' + rail +
+    '<div class="rtprow" title="' + tt + '">' +
+    '<span class="tgep">' + escapeHtml(tP || "–") + '</span>' +
+    '<span class="takt">' + escapeHtml(tR || tP || "–") + '</span>' +
+    routeCdChipHTML(cdMs, "los in ", " min", (function() {   // v1.6.16: Zubringer erledigt (GPS-Fortschritt) => "unterwegs" statt "Aufbruch verpasst"
+      const rc0 = routeChosen[routeActive];
+      const p0 = (gpsState === "on" && myPos) ? myPos : null;
+      if (rc0 && rc0.con === c && p0) {
+        const pr0 = routeProgress(rc0, p0, Date.now());
+        if ((pr0.fills[si] != null && pr0.fills[si] >= 0.99) ||
+            (pr0.cur != null && pr0.cur > si)) return "unterwegs";
+      }
+      return "Aufbruch verpasst";
+    })()) +
+    routeStartDelayChipHTML(sEff) +
+    '<span class="rtnamev">' + indIcon(sec.kind) + " " + nm + '</span>' +
+    indExtIconHTML(sec) +   // v1.6.24: Fuss-/Rad-/Roller-Strecke in externer Routing-App (Handy-Apps, Google-Maps-Link)
+    bikeSecBtnHTML(sec, si) +
+    '</div></div>';
+}
+// Expand je Abschnitt: GANZER Lauf der Linie (Start- bis Endhaltestelle) ueber
+// JourneyDetails nachladen. Mappt auf dieselbe Stop-Form wie sec.stops, damit
+// routeSecStopsHTML beide Listen identisch rendert (Soll/Ist, GPS-Fortschritt).
+let routeLegFullCache = new Map();   // jid -> { ts, stops }
+async function routeLegFull(sec) {
+  if (!sec.jid) return null;
+  if (sec.via === "droute" && sec.tid != null) {   // v1.6.3: ganzer Lauf einer delfirouting-Fahrt (?trip=)
+    const ckD = "dfr:" + sec.tid;
+    const hitD = routeLegFullCache.get(ckD);
+    if (hitD && Date.now() - hitD.ts < 5 * 60 * 1000) return hitD.stops;
+    try {
+      const res = await apiFetch("delfi", drouteURL() + "?trip=" + encodeURIComponent(sec.tid));
+      if (!res.ok) return null;
+      const t = await res.json().catch(() => null);
+      if (!t || !t.ok || !t.stops) return null;
+      const stops = t.stops.map(s => ({ name: s.name || "?",
+        lat: s.lat == null ? null : s.lat, lon: s.lon == null ? null : s.lon,
+        dS: s.dep || null, dR: null, aS: s.arr || null, aR: null }));
+      routeLegFullCache.set(ckD, { ts: Date.now(), stops: stops });
+      return stops;
+    } catch (e) { return null; }
+  }
+  if (sec.via === "vbb") {   // v1.5.5: VBB-Abschnitte erweitern über die REST-Schnittstelle (kein NAH.SH-JourneyDetails)
+    const ck = "vbb:" + sec.jid;
+    const hit2 = routeLegFullCache.get(ck);
+    if (hit2 && Date.now() - hit2.ts < 5 * 60 * 1000) return hit2.stops;
+    try {
+      const res = await apiFetch("vbb", VBB_TRIP_URL + "/" + encodeURIComponent(sec.jid) + "?stopovers=true");
+      if (!res.ok) return null;
+      const t = await res.json();
+      const trip = t && t.trip;
+      if (!trip || !trip.stopovers) return null;
+      const stops = trip.stopovers.map(sv => {
+        const st = sv.stop || {}, sl = st.location || st;
+        return { name: st.name || "?",
+          lat: sl.latitude != null ? sl.latitude : (st.lat != null ? st.lat : null),
+          lon: sl.longitude != null ? sl.longitude : (st.lon != null ? st.lon : null),
+          dS: vbbHHMM(vbbMs(sv.plannedDeparture)), dR: vbbHHMM(vbbMs(sv.departure)),
+          aS: vbbHHMM(vbbMs(sv.plannedArrival)), aR: vbbHHMM(vbbMs(sv.arrival)) };
+      });
+      routeLegFullCache.set(ck, { ts: Date.now(), stops: stops });
+      return stops;
+    } catch (e) { return null; }
+  }
+  const hit = routeLegFullCache.get(sec.jid);
+  if (hit && Date.now() - hit.ts < 5 * 60 * 1000) return hit.stops;
+  try {
+    const res = await dbFetch([{ meth: "JourneyDetails", req: { jid: sec.jid } }]);
+    const out = res.svcResL && res.svcResL[0] && res.svcResL[0].res;
+    const j = out && out.journey;
+    if (!j || !j.stopL) return null;
+    const locL = (out.common && out.common.locL) || [];
+    const stops = (j.stopL || []).map(p => {
+      const lc = locL[p.locX] || {};
+      const crd = lc.crd || {};
+      return { name: lc.name || "?",
+        lat: crd.y != null ? crd.y / 1e6 : null,
+        lon: crd.x != null ? crd.x / 1e6 : null,
+        dS: dbHHMM(p.dTimeS), dR: dbHHMM(p.dTimeR),
+        aS: dbHHMM(p.aTimeS), aR: dbHHMM(p.aTimeR) };
+    });
+    routeLegFullCache.set(sec.jid, { ts: Date.now(), stops });
+    return stops;
+  } catch (e) { return null; }
+}
+
+// Segment im GESAMTEN Lauf wiederfinden (fuer die Erweiterung): Name UND
+// Planzeit muessen am Zustiegs- und Ausstiegs-Eintrag passen; passen die
+// Zeiten nicht (SEV-Schleifen o. ae.), faellt der Vergleich auf reine
+// Namens-Gleichheit zurueck, der Lauf muss aber mindestens das gesamte
+// Segment umspannen, sonst gibt es keine Zuordnung.
+function routeExtOf(sec) {
+  const seg = sec.stops || [];
+  const full = sec.extStops || [];
+  const norm = v => String(v || "").trim();
+  const sameName = (x, t) => norm(x.name) === norm(t.name);
+  const sameTime = (x, t) => {
+    const pairs = [[x.dS, t.dS], [x.aS, t.dS], [x.dS, t.aS], [x.aS, t.aS]];
+    return pairs.some(pr => pr[0] != null && pr[1] != null && pr[0] === pr[1]);
+  };
+  if (!seg.length || !full.length) return null;
+  const t0 = seg[0], tN = seg[seg.length - 1];
+  let from = full.findIndex(x => sameName(x, t0) && sameTime(x, t0));
+  let to = -1;
+  for (let i = full.length - 1; i > from; i--)
+    if (sameName(full[i], tN) && sameTime(full[i], tN)) { to = i; break; }
+  if (from < 0 || to < from + seg.length - 1) {   // Zeiten passen nicht: nur Namen, Span pruefen
+    const f2 = full.findIndex(x => sameName(x, t0));
+    let t2 = -1;
+    for (let i = full.length - 1; i > f2; i--)
+      if (sameName(full[i], tN)) { t2 = i; break; }
+    if (f2 < 0 || t2 < f2 + seg.length - 1) return null;
+    from = f2; to = t2;
+  }
+  return { from: from, to: to };
+}
+function routeSecStopsHTML(rc, si) {
+  const sec = rc.con.secs[si];
+  // Die Liste dieses Abschnitts bleibt immer unverändert stehen (inkl.
+  // GPS-Markierung, ETA, Delays). Der ganze Lauf wird nur als Erweiterung
+  // darueber (vor dem Zustieg) und darunter (nach dem Ausstieg) eingeblendet.
+  const sts = sec.stops || [];
+  if (!sts.length) return "";
+  const extOn = !!(sec.ext && sec.extStops && sec.extStops.length &&
+    sec.extFrom != null && sec.extTo != null);
+  const extUp = extOn && sec.extFrom > 0 ? sec.extStops.slice(0, sec.extFrom) : [];
+  const extDn = extOn && sec.extTo < sec.extStops.length - 1 ? sec.extStops.slice(sec.extTo + 1) : [];
+  const pos = livePos();
+  // GPS-Fortschritt (NUR Live-Ortung): jetzt identisch zum Haupt-Fahrtverlauf (tripProgressUpdate):
+  // 50-m-Markierung, Richtung (vorherige/nächste Station), Geschwindigkeits-
+  // Projektion (ETA), temporäre Rücknahme statt pauschalem Committen.
+  let atIdx = null;
+  let mark = null;
+  if (pos) {
+    if (!rc.trail) rc.trail = [];
+    if (!rc.trail[si]) rc.trail[si] = [];
+    if (rc.mark == null) rc.mark = {};
+    const shim = {
+      tripId: "rt|" + (sec.jid || si),
+      stops: sts.map((st, i) => ({ key: "rt#" + i,
+        plannedTime: st.dS || st.aS || "", time: st.dR || st.aR || "", name: st.name })),
+      delay: {}, gpsTrail: rc.trail[si], atIdx: rc.at[si] == null ? null : rc.at[si]
+    };
+    const pr = tripProgressUpdate(shim, pos, Date.now(), {
+      coordsOf: i => (sts[i] && sts[i].lat != null) ? { lat: sts[i].lat, lon: sts[i].lon } : null,
+      // v1.6.7: Station 0 = Einstiegs-/Abfahrtsstation dieses Abschnitts. Ihre
+      // Abfahrts-Vorhersage kommt NIEMALS aus dem eigenen GPS: kein Hacken,
+      // keine GPS-Uhr, kein GPS-ETA-Countdown, keine Raum-Zeit-Beobachtung vom
+      // eigenen Warten (sztWGps bleibt dadurch an Station 0 stumm). Zaehlt
+      // allein Echtzeit (st.dR), sonst Fahrplan bzw. die Raum-Zeit-Prognose
+      // der Fahrt. Die WEITEREN Stationen markiert das GPS wie gehabt,
+      // sobald man wirklich faehrt.
+      skipAt: i => i === 0
+    });
+    if (pr.atIdx != null) {
+      atIdx = pr.atIdx;
+      rc.at[si] = pr.atIdx;
+      rc.mark[si] = pr.etaTs != null ? { idx: pr.atIdx, etaTs: pr.etaTs } : null;
+    } else if (rc.at[si] != null) {
+      if (pr.commitIdx != null) {
+        rc.prog[si] = Math.max(rc.prog[si] == null ? -1 : rc.prog[si], pr.commitIdx);
+      }
+      rc.at[si] = null;   // revoke (Richtung vorherige Station) committet bewusst NICHT
+      rc.mark[si] = null;
+    }
+  }
+  // Raum-Zeit-Fahrtbeobachtung: dieser angesehene Abschnitt (bei
+  // aufgeklapptem ganzer Lauf: der komplette Lauf) füttert die Raum-Zeit-Karte.
+  // Die eigene GPS-Uhr am eigenen Halt zählt als Beobachtung (nur solange die
+  // Basis-Liste dieses Abschnitts angezeigt wird, der ETA-Index gilt in sts).
+  let sztWGps = null;
+  if (atIdx != null && sts[atIdx] && rc.mark && rc.mark[si] && rc.mark[si].idx === atIdx) {
+    const mk0 = rc.mark[si];
+    if (mk0.etaTs && mk0.etaTs > Date.now() + 1500) {
+      const eD0 = new Date(mk0.etaTs);
+      sztWGps = eD0.getHours() * 60 + eD0.getMinutes();
+    } else sztWGps = sztNowMin();
+  }
+  const sztW = sztSecWatch(sec, sts, extOn, sztWGps, atIdx);
+  const done = rc.prog[si] == null ? -1 : rc.prog[si];
+  const extRow = (st, cls, rstIdx) => {   // Erweiterungs-Zeile: nur Planzeit, gedimmt, klickbare Station (rstIdx = Stationssynchron-Nummer der Zeile)
+    const kvg = routeStopMatch(st.name);
+    const nmE = String(st.name || "").trim();   // v1.6.23: jede Station oeffnet einen Reiter (auch Fern)
+    const openAttr = kvg
+      ? ' data-stopopen="' + escapeHtml(kvg) + '"'
+      : (nmE ? ' data-stoprt="' + escapeHtml(nmE) + '"' +
+          (st.lat != null ? ' data-stoplat="' + escapeHtml(st.lat) + '"' : "") +
+          (st.lon != null ? ' data-stoplon="' + escapeHtml(st.lon) + '"' : "") : "");
+    return '<div class="trow ext' + (cls ? " " + cls : "") + '"' + (rstIdx != null ? ' data-rsst="' + rstIdx + '"' : "") + '">' +
+      '<span class="tgep">' + escapeHtml(st.dS || st.aS || "–") + "</span>" +
+      '<span class="takt">–</span>' +
+      '<span class="tname' + (openAttr ? " tnameclick" : "") + '"' + openAttr +
+        (openAttr ? ' title="Antippen: Station als eigenen Reiter öffnen"' : "") +
+        ">" + escapeHtml(st.name) + "</span></div>";
+  };
+  const tfLast = routeTFFillLast[si];   // v1.6.76: zuletzt gemessener Strahl-Stand, damit Re-Renders nicht von 0 neu hochwachsen
+  let html = '<div class="trip" data-rtsi="' + si + '">' +
+    '<i class="rttripfill" data-rtsi="' + si + '"' +
+    (tfLast ? ' style="display:block;top:' + tfLast.top + 'px;height:' + tfLast.h + 'px"' : '') + '></i>';   // v1.6.16: hellblauer Fortschritts-Strahl INNERHALB des aufgeklappten Verlaufs
+  // Erweiterungs-Knopf (wie im Haupt-Fahrtverlauf): ganzer Lauf <-> nur dieser
+
+  // Abschnitt. Die Basis-Liste bleibt stehen, es wird nur erweitert/eingeklappt.
+  if (sec.jid) {
+    html += '<div class="thead"><span class="rtsmall">' +
+      (extOn ? "ganzer Lauf dieser Fahrt" : "Abschnitt " + escapeHtml(sec.from) + " → " + escapeHtml(sec.to)) +
+      '</span><button class="rowref" data-rtexp="' + si + '" title="' +
+      (extOn ? "Erweiterung wieder einklappen: nur die Stationen dieses Abschnitts anzeigen" :
+        "Ganzen Lauf einblenden: die Liste bleibt und wird nur nach oben (bis zum Startpunkt) und nach unten (bis zum Laufende) erweitert") +
+      '">' + (extOn ? "⤡" : "⤢") + "</button></div>" +
+    (sec.ext && sec.extLoading && !extOn ? '<small class="rowinfo dim">Ganzer Lauf wird geladen …</small>' : "");
+  }
+  html += secFollowHTML(sec) + '<div class="tlegend"><span class="lgep">Gep.</span><span class="lakt">Aktuell</span></div>';
+  extUp.forEach((st, i) => { html += extRow(st, i === 0 ? "frow" : "", i); });   // Lauf-Anfang bis Zustieg
+  const last = sts.length - 1;
+  for (let i = 0; i < sts.length; i++) {
+    const st = sts[i];
+    const planned = st.dS || st.aS || "";
+    let actual = st.dR || st.dS || st.aR || st.aS || "";
+    let delayHtml = "";
+    const [ph, pm] = (planned || "").split(":").map(Number);
+    const [ah, am] = (actual || "").split(":").map(Number);
+    if (isFinite(ph) && isFinite(pm) && isFinite(ah) && isFinite(am)) {
+      const dMin = (ah * 60 + am) - (ph * 60 + pm);
+      delayHtml = '<span class="tdelay ' + (dMin > 0 ? "up" : dMin < 0 ? "down" : "ok") + '">' +
+        (dMin > 0 ? "+" + dMin + "m" : dMin < 0 ? dMin + "m" : "0m") + "</span>";
+    }
+    // GPS-Live an der eigenen Haltestelle: projizierte Passierzeit (ETA aus dem
+    // Positionsverlauf) anzeigen, bis sie erreicht ist, danach laufende Uhr
+    const mk = rc.mark && rc.mark[si];
+    const etaActive = !!(mk && mk.idx === i && mk.etaTs && mk.etaTs > Date.now() + 1500);
+    if (atIdx != null && i === atIdx && etaActive) {
+      const eD = new Date(mk.etaTs);
+      if (isFinite(ph) && isFinite(pm)) {
+        const etaClock = String(eD.getHours()).padStart(2, "0") + ":" +
+          String(eD.getMinutes()).padStart(2, "0");
+        const eMin = (eD.getHours() * 60 + eD.getMinutes()) - (ph * 60 + pm);
+        if (Math.abs(eMin) < 720) {
+          actual = "≈" + etaClock;
+          delayHtml = '<span class="tdelay ' + (eMin > 0 ? "up" : eMin < 0 ? "down" : "ok") + '">' +
+            (eMin > 0 ? "+" + eMin + "m" : eMin < 0 ? eMin + "m" : "0m") + "</span>";
+        }
+      }
+    } else if (atIdx != null && i === atIdx && isFinite(ph) && isFinite(pm)) {
+      const nowD = new Date();
+      const clock = String(nowD.getHours()).padStart(2, "0") + ":" + String(nowD.getMinutes()).padStart(2, "0");
+      const dMin = (nowD.getHours() * 60 + nowD.getMinutes()) - (ph * 60 + pm);
+      if (Math.abs(dMin) < 720) {
+        actual = clock;
+        delayHtml = '<span class="tdelay ' + (dMin > 0 ? "up" : dMin < 0 ? "down" : "ok") + '">' +
+          (dMin > 0 ? "+" + dMin + "m" : dMin < 0 ? dMin + "m" : "0m") + "</span>";
+      }
+    }
+    // Raum-Zeit-Fahrtbeobachtung: Zeilen ohne echte Live-Angabe erhalten die
+    // kursiv blinkende Voraussage samt ehrlichem Voraussage-Chip in der
+    // Watch-Farbskala, sobald der Lauf fahrplanmaessig unterwegs ist und die
+    // Station vor uns liegt; der alte Plan-Fallback-Chip ("0m" ohne jede
+    // Live-Info) weicht dem Voraussage-Chip. Live-Zeilen und der eigene GPS-Halt
+    // bleiben unberuehrt.
+    let sztRowAktuell = escapeHtml(actual || "–");
+    const sztWLive = !!(st.dR || st.aR) || atIdx === i;
+    if (sztW && sztW.delay != null && atIdx !== i) {   // v1.6.28: auch Live-Zeilen, nur die eigene GPS-Zelle nicht
+      const pmin = hhmmToMin(planned);
+      const pet = pmin == null ? null : pmin + sztW.delay;
+      const rMin = pet == null ? null : sztWrapDiff(pet, sztNowMin());
+      if (rMin != null && rMin >= -1) {
+        if (sztWLive && sztW.delay !== 0) {
+          // v1.6.28 (Timo): Live-Zeit und kursive Prognose abwechselnd, Chip im Wechsel dazu
+          sztRowAktuell = sztBlend(actual || planned || "–", "≈" + sztClockOf(pet));
+          const liveD = (isFinite(ah) && isFinite(am) && isFinite(ph) && isFinite(pm)) ?
+            ((ah * 60 + am) - (ph * 60 + pm)) : null;
+          if (liveD != null) delayHtml = sztChipBlend(liveD, sztW.delay);
+          else delayHtml = sztWatchChipHTML(sztW.delay);
+        } else {
+          delayHtml = sztWatchChipHTML(sztW.delay);
+          if (sztW.delay !== 0)
+            sztRowAktuell = sztBlend(actual || planned || "–", "≈" + sztClockOf(pet));
+        }
+      }
+    }
+    // Sekunden-Countdown wie im Haupt-Fahrtverlauf (Standard v1.3.10): Timer
+    // hinter dem Delay-Chip, normal = Live-/Fahrplan-Ziel (GPS-ETA exakt),
+    // kursiv in Klammern = Watch-Voraussage, wenn sie abweicht. Live-Zeilen
+    // (mit Ist-Zahl) und der eigene GPS-Halt ohne ETA bekommen wie bei der
+    // Anzeige keinen Raum-Zeit-Timer; die Anzeige-Politik bleibt unberuehrt.
+    let cdHTML = "";
+    {
+      const gpsRow = atIdx === i;
+      const primMs = (gpsRow && etaActive) ? mk.etaTs : (gpsRow ? null : hhmmAbsMs(actual || planned || ""));
+      let sztMs = null;
+      if (!gpsRow && !sztWLive && sztW && sztW.delay != null && planned) {
+        const wMin = sztWrapDiff(hhmmToMin(planned) + sztW.delay, sztNowMin());
+        if (wMin != null) sztMs = Date.now() + wMin * 60000;
+      }
+      cdHTML = tripCdHTML(Date.now(), primMs, sztMs);
+    }
+    const hereIdx = atIdx != null ? atIdx : done;
+    const rowCls = (i <= done && i !== atIdx ? " done" : "") + (i === hereIdx ? " here" : "") +
+      (i === 0 && !extUp.length ? " frow" : "") + (i === last && !extDn.length ? " lrow" : "");
+    const kvg = routeStopMatch(st.name);
+    const nmR = String(st.name || "").trim();   // v1.6.23: jede Station oeffnet einen Reiter
+    const openAttr = kvg
+      ? ' data-stopopen="' + escapeHtml(kvg) + '"'
+      : (nmR ? ' data-stoprt="' + escapeHtml(nmR) + '"' +
+          (st.lat != null ? ' data-stoplat="' + escapeHtml(st.lat) + '"' : "") +
+          (st.lon != null ? ' data-stoplon="' + escapeHtml(st.lon) + '"' : "") : "");
+    html += '<div class="trow' + rowCls + '" data-rsst="' + ((extOn ? sec.extFrom : 0) + i) + '">' +
+      '<span class="tgep">' + escapeHtml(planned || "–") + "</span>" +
+      '<span class="takt' + (i === atIdx && !etaActive ? " blinkclock" : "") + '">' + sztRowAktuell + "</span>" +
+      delayHtml + cdHTML +
+      '<span class="tname' + (openAttr ? " tnameclick" : "") + '"' + openAttr +
+        (openAttr ? ' title="Antippen: Station als eigenen Reiter öffnen"' : "") +
+        ">" + escapeHtml(st.name) + "</span></div>";
+  }
+  // Kompakte Raum-Zeit-Ankunft UNTER der Ausstiegs-Station dieses Abschnitts:
+  // eine kurze kursive Zeile (Farbe wie die Watch-Chips), nur wenn die
+  // beobachtete Fahrt um mehr als SZT_WATCH_EXIT_MIN Minuten vom Plan abweicht.
+  {
+    const lst = sts[sts.length - 1];
+    const pL = lst ? hhmmToMin(lst.aS || lst.dS || "") : null;
+    html += sztExitHTML(sztW, pL, lst ? lst.name : "");
+  }
+  extDn.forEach((st, i, arr) => { html += extRow(st, i === arr.length - 1 ? "lrow" : "", sec.extTo + 1 + i); });   // Ausstieg bis Lauf-Ende
+  return html + "</div>";
+}
+
+function routeNowStr() {   // datetime-local-Format (Datum + Uhrzeit)
+  const n = new Date(), p = x => String(x).padStart(2, "0");
+  return n.getFullYear() + "-" + p(n.getMonth() + 1) + "-" + p(n.getDate()) +
+    "T" + p(n.getHours()) + ":" + p(n.getMinutes());
+}
+// Anwahl-Häufigkeit der Favoriten (kvg-routehist): Top 3 stehen in den Listen voran
+function routeHist() { try { return JSON.parse(localStorage.getItem("kvg-routehist") || "{}") || {}; } catch (e) { return {}; } }
+function routeBump(key) {
+  if (!key) return;
+  const h = routeHist(); h[key] = (h[key] || 0) + 1;
+  try { localStorage.setItem("kvg-routehist", JSON.stringify(h)); } catch (e) {}
+}
+function routePickRowsHTML(entries) {   // Trefferzeilen im Auswahl-Picker des
+  // Routen-Dialogs: Favoriten zweizeilig (Alias fett oben, Adresse bzw. NAH.SH-Name
+  // darunter, Distanz rechts), Suchtreffer ohne Favorit-Stern einzeilig mit Unterzeile
+  if (!entries.length)
+    return '<div class="rtrow"><span class="rtname" style="color:#94a3b8">Keine Treffer.</span></div>';
+  return entries.map((en, i) =>
+    '<div class="rtrow" data-rt="' + i + '" title="Klick: übernehmen">' +
+    '<span class="rtmain">' +
+      '<span class="rtname' + (en.star ? " bold" : "") + '">' + (en.star || "") + escapeHtml(en.label) + "</span>" +
+      (en.sub ? '<span class="rtsub">' + escapeHtml(en.sub) + "</span>" : "") +
+    "</span>" +
+    (en.distTxt ? '<span class="rtsmall">' + en.distTxt + "</span>" : "") + "</div>").join("");
+}
+function routeFavList(kind, pos) {   // kind "addr" | "stop"; pos = Sortier-Bezugspunkt oder null (dann alphabetisch)
+  let items;
+  if (kind === "addr") {
+    // Alias als Label (im Routing-Menü sichtbar), Adresse als Unterzeile; die
+    // NAH.SH-Suche läuft später über die ADRESSE (name), nicht über den Alias.
+    items = addrFavs.map(f => ({ label: f.name, sub: (f.label && f.label !== f.name) ? f.label : "",
+      kind: "addr", key: "addr:" + f.name,
+      name: f.label || f.name, lat: f.lat, lon: f.lon }));
+  } else {
+    items = favs.map(sn => {
+      const st = stops.find(x => x.shortName === sn);
+      const nn = nahshNameForStop(sn);   // NAH.SH-Name als Unterzeile wie im Favoriten-Panel
+      return { label: st ? st.name : sn, sub: nn ? "NAH.SH: " + nn : "",
+        kind: "stop", key: "stop:" + sn, name: st ? st.name : sn,
+        sn: sn, lat: st ? st.lat : null, lon: st ? st.lon : null };
+    });
+  }
+  const h = routeHist();
+  items.forEach(it => it.n = h[it.key] || 0);
+  const top = items.filter(it => it.n > 0).sort((a, b) => b.n - a.n).slice(0, 3).map(it => it.key);
+  items.sort((a, b) => {
+    const ra = top.indexOf(a.key), rb = top.indexOf(b.key);
+    if (ra !== rb) { if (ra >= 0) return -1; if (rb >= 0) return 1; }
+    if (pos && a.lat != null && b.lat != null) return dist(pos, a) - dist(pos, b);
+    return String(a.label).localeCompare(String(b.label), "de");
+  });
+  return items;
+}
+// HAFAS-Aufruf mit ver 1.94 (TripSearch/LocMatch vertragen kein 1.68!)
+async function routeHafas(meth, req) {
+  const res = await apiFetch("db", DB_GATE, { method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ver: "1.94", lang: "deu", ext: null,
+      client: { id: "NAHSH", type: "WEB", name: "webapp", l: "vs_webapp" },
+      auth: { type: "AID", aid: "nahsh" }, svcReqL: [{ meth: meth, req: req }] }) });
+  if (!res.ok) throw new Error("NAH.SH nicht erreichbar (HTTP " + res.status + ")");
+  const j = await res.json();
+  const r = j && j.svcResL && j.svcResL[0];
+  if (!r) throw new Error("NAH.SH: leere Antwort");
+  if (r.err && r.err !== "OK") {
+    if (r.err === "H9380") throw new Error("Keine Verbindung zwischen Start und Ziel gefunden.");
+    if (r.err === "H9220") throw new Error("NAH.SH-Fehler H9220: Start und/oder Ziel liegt außerhalb des Nah.sh-Gebiets (Schleswig-Holstein).");
+    throw new Error("NAH.SH-Fehler " + r.err);
+  }
+  return r.res;
+}
+// Name (Stations- oder Adresstext) -> HAFAS-lid, einmal auf sel gecacht.
+// Achtung: NAH.SH-LocMatch sucht DEUTSCHLANDWEIT („Hauptbahnhof“ liefert zuerst
+// Hamburg Hbf!). Station: die eigene, koordinatenverifizierte lid (DB: aus der
+// Stationsliste, KVG: nahshLocFor mit ≤ 150-m-Abgleich). Adresse/POI: KEIN
+// LocMatch-Raten mehr – der Abgleich im Dialog (routeAbgleich) liefert die
+// NAH.SH-lid, wenn der Treffer eindeutig ist (≤ 100 m UND passende Hausnummer)
+// oder der Nutzer ihn im Abgleich-Fenster gewählt hat; ohne Wahl übergibt die
+// Suche die exakten OSM-Koordinaten als Adress-lid (Normalform als O=-Name).
+async function routeResolve(sel) {
+  if (sel.lid) return sel;
+  if (sel.sn) {
+    const stop = stops.find(s => s.shortName === sel.sn);
+    if (stop) {
+      const d = isDB(sel.sn) ? dbStopOf(sel.sn) : null;
+      const lid = (d && d.lid) ? d.lid : await nahshLocFor(stop).catch(() => null);
+      if (lid) { sel.lid = lid; sel.locType = "S"; return sel; }
+    }
+  }
+  if (sel.lat == null) throw new Error("Ort ohne Koordinaten: " + sel.name);
+  sel.lid = coordLid(sel.name, sel.lat, sel.lon);   // OSM-Koordinaten als NAH.SH-Adresse
+  sel.locType = "A";
+  return sel;
+}
+
+// ---------- NAH.SH-Abgleich: Start/Ziel gegen den NAH.SH-Fahrplan ----------
+// Adressen und Stationen (aus Favoriten, Nominatim oder Teilen) werden beim
+// Routen gegen NAH.SH gegengecheckt. Eindeutig ist ein Treffer, wenn er ≤ 100 m
+// von den gespeicherten OSM-Koordinaten entfernt ist UND – bei Hausnummer in
+// der Normalform – dieselbe Hausnummer enthält: dann wird er automatisch
+// übernommen. Sonst zeigt das Abgleich-Fenster die 3 nächsten NAH.SH-Treffer
+// plus die OSM-Koordinaten (Standard, antippbar). Die Wahl wird am Favorit
+// gespeichert (Abgleich nur einmal). Koordinaten-Favoriten (GPS-Positionen,
+// Koordinatetexte) gehen direkt als NAH.SH-kompatible Koordinaten-lid in die
+// Anfrage – kein LocMatch-Raten mehr.
+const routeAbg = { start: null, dest: null };
+function coordLid(label, lat, lon) {
+  return "A=2@O=" + String(label || "Position").slice(0, 64) +
+    "@X=" + Math.round(lon * 1e6) + "@Y=" + Math.round(lat * 1e6) + "@U=101@L=980000001@";
+}
+function lidName(lid) {
+  const m = String(lid || "").match(/O=([^@]*)/);
+  return m ? m[1] : "";
+}
+function favByKey(key) {
+  if (!key) return null;
+  const p = String(key).split(":");
+  if (p[0] === "addr") return addrFavs.find(f => f.name === p.slice(1).join(":")) || null;
+  return null;
+}
+function persistFavNahsh(key, nahsh) {
+  const f = favByKey(key);
+  if (!f) return;
+  f.nahsh = nahsh;
+  saveAddrFavs();
+  renderAddrFavs();   // dritte Zeile im Favoriten-Panel gleich mitziehen
+}
+// NAH.SH-Name einer Haltestelle (DB: eigene lid, KVG: LocMatch-Cache) – ohne API-Ruf
+function nahshNameForStop(sn) {
+  const d = isDB(sn) ? dbStopOf(sn) : null;
+  if (d && d.lid) return lidName(d.lid) || d.name;
+  const c = nahshLocCache[sn];
+  return (c && c.lid) ? lidName(c.lid) : null;
+}
+function rtdUpdate() {   // offenen Route-Dialog neu rendern (ohne Toggle-Nebenwirkung); v1.6.12: sonst die Inline-Felder oben im Route-Reiter
+  const d = document.getElementById("routeDlg");
+  if (d) d.innerHTML = routeDlgHTML();
+  else if (routeTabActive && routeActiveTab >= 0 && routeTabs && routeTabs[routeActiveTab]) renderRoutePanel();
+}
+function routeAbgHTML(which) {
+  const sel = routeSel[which];
+  if (!sel || sel.gps) return "";
+  const st = routeAbg[which];
+  let rows = "", note = "";
+  if (st && st.sel !== sel) { /* veraltet */ }
+  else if (st && st.loading) rows = '<div class="rtabgrow dim">Abgleich läuft …</div>';
+  else if (st && st.err) rows = '<div class="rtabgrow dim">' + escapeHtml(st.err) + "</div>";
+  else if (st && st.cands && st.cands.length) {
+    note = st.note || "";
+    rows = st.cands.map((c, i) =>
+      '<div class="rtabgrow' + (i === st.chosen ? " on" : "") + '" data-abg="' + which + ":" + i + '" title="' +
+      (i === st.chosen ? "Aktuell gewählter NAH.SH-Eintrag" : "Diesen NAH.SH-Eintrag übernehmen") +
+      (sel.key ? " (wird im Favorit gespeichert)" : "") + '">' +
+      (i === st.chosen ? "✓ " : "") + escapeHtml(c.name) +
+      (c.d != null ? ' <small class="dim">· ' + formatDist(c.d) + "</small>" : "") +
+      (c.kind === "coord" ? ' <small class="dim">· Koordinaten</small>' : "") +
+      (i !== st.chosen ? ' <small class="dim">⤴ übernehmen</small>' : "") + "</div>").join("");
+  } else if (sel.lid) {
+    rows = '<div class="rtabgrow on">✓ NAH.SH: ' + escapeHtml(sel.nahshName || lidName(sel.lid) || "?") + "</div>";
+  } else return "";
+  return '<div class="rtabg"><div class="rtabgh">NAH.SH-Abgleich' + (note ? " " + escapeHtml(note) : "") +
+    (st && st.cands && st.cands.length > 1 ?
+      (st.chosen < 0 ? ' <small class="dim">– bitte passenden Eintrag antippen</small>'
+                     : ' <small class="dim">– falscher Treffer? anderen antippen</small>') : "") +
+    "</div>" + rows + "</div>";
+}
+// Hausnummer aus der OSM-Normalform: das letzte Zahlwort am Ende eines Komma-
+// Segments, PLZ-Segmente (reine 5-stellige Zahl) übersprungen. Aus „Holtenauer
+// Straße 123, 24118 Kiel" wird 123, aus „Blume 2000, Kieler Straße 49, 24340
+// Eckernförde" wird 49, aus „Wattenbek, 24582" wird "" (nur PLZ, keine Hausnummer).
+function hnrOfName(s) {
+  let hnr = "";
+  for (const part of String(s || "").split(",")) {
+    const m = part.match(/(\d+)\s*[a-zA-Z]?\s*$/);   // Zahlwort am Segment-Ende
+    if (!m) continue;
+    if (/^\d{5}$/.test(m[1])) continue;              // PLZ-Segment überspringen
+    hnr = m[1];
+  }
+  return hnr;
+}
+// Eindeutiger NAH.SH-Direkttreffer für eine Adresse/POI: erster LocMatch-Treffer
+// mit ≤ 100 m Abstand zu den OSM-Koordinaten, und – wenn die Normalform eine
+// Hausnummer hat – muss der Treffername dieselbe Hausnummer als Wort enthalten
+// (nexte Treffer wie „Hospitalstraße 12" statt gesuchter „… 30" zählen NICHT).
+function abgDirectIdx(sel, cands) {
+  if (sel.lat == null) return -1;
+  const hnr = hnrOfName(sel.name);
+  const re = hnr ? new RegExp("\\b" + hnr + "\\b") : null;
+  for (let i = 0; i < cands.length; i++) {
+    const c = cands[i];
+    if (c.kind !== "loc" || c.d == null || c.d > 100) continue;
+    if (re && !re.test(c.name)) continue;
+    return i;
+  }
+  return -1;
+}
+async function abgCands(st, sel, typeHint) {
+  const res = await routeHafas("LocMatch", { input: { field: "S",
+    loc: { name: (typeHint ? "Kiel " : "") + sel.name, type: "ALL" } } });
+  const locL = (res.match && res.match.locL) || [];
+  st.cands = [];
+  for (const x of locL) {
+    if (!x.lid || !x.name) continue;
+    if (st.cands.some(c => c.lid === x.lid)) continue;   // LocMatch liefert oft Duplikate
+    const crd = x.crd || {};
+    const lat = crd.y != null ? crd.y / 1e6 : null, lon = crd.x != null ? crd.x / 1e6 : null;
+    st.cands.push({ name: x.name, lid: x.lid, type: x.type || "A", kind: "loc",
+      lat: lat, lon: lon,
+      d: (lat != null && sel.lat != null) ? dist({ lat: lat, lon: lon }, sel) : null });
+  }
+  if (typeHint)   // Station: Typ S zuerst, dann nach Entfernung
+    st.cands.sort((a, b) => ((a.type === "S" ? 0 : 1) - (b.type === "S" ? 0 : 1)) || (a.d == null ? 1e12 : a.d) - (b.d == null ? 1e12 : b.d));
+  else if (sel.lat != null)
+    st.cands.sort((a, b) => (a.d == null ? 1e12 : a.d) - (b.d == null ? 1e12 : b.d));
+  if (!typeHint) st.cands = st.cands.slice(0, 3);   // Abgleich-Fenster: max. 3 Treffer
+  if (sel.lat != null && sel.lon != null)   // zuverlässiger Fallback: Koordinaten-lid
+    st.cands.push({ name: "Koordinaten " + sel.lat.toFixed(5) + ", " + sel.lon.toFixed(5),
+      lid: coordLid(sel.name, sel.lat, sel.lon), type: "A", d: 0, kind: "coord" });
+}
+function routeAbgApply(which, name, lid, type, lat, lon) {
+  const sel = routeSel[which];
+  if (!sel) return;
+  sel.lid = lid; sel.locType = type || "A"; sel.nahshName = name;
+  // NAH.SH-Eintrag inklusive seiner Koordinaten am Favorit speichern (die
+  // braucht das Favoriten-Bearbeiten für die Koordinatenwahl und den Abstands-
+  // Hinweis); Stationen (Typ S) haben hier keine eigenen Koordinaten.
+  if (sel.key) persistFavNahsh(sel.key, { name: name, lid: lid, type: type || "A",
+    lat: lat != null ? lat : null, lon: lon != null ? lon : null });
+}
+function routeAbgPick(which, i, auto) {
+  const sel = routeSel[which];
+  const st = routeAbg[which];
+  if (!sel || !st || st.sel !== sel || !st.cands || !st.cands[i]) return;
+  const c = st.cands[i];
+  routeAbgApply(which, c.name, c.lid, c.type || "A", c.lat, c.lon);
+  st.chosen = i;
+  if (!auto) {
+    setLocNote("🧭 NAH.SH-Eintrag übernommen: " + c.name + (sel.key ? " – im Favorit gespeichert." : "."));
+    rtdUpdate();
+  }
+}
+async function routeAbgleich(which) {
+  const sel = routeSel[which];
+  if (!sel || sel.gps || sel.lid) return;
+  const st = { sel: sel, loading: true, cands: null, chosen: -1, err: "", note: "" };
+  routeAbg[which] = st;
+  rtdUpdate();
+  try {
+    if (sel.sn) {   // Station: eigene, koordinatenverifizierte lid
+      const d = isDB(sel.sn) ? dbStopOf(sel.sn) : null;
+      let lid = (d && d.lid) || null;
+      if (!lid) {
+        const stop = stops.find(s => s.shortName === sel.sn);
+        lid = stop ? await nahshLocFor(stop).catch(() => null) : null;
+      }
+      if (lid) {
+        routeAbgApply(which, lidName(lid) || sel.name, lid, "S");
+        st.note = "(verifizierte Haltestelle)";
+      } else {
+        st.note = "(Haltestelle nicht verifiziert – bitte Treffer wählen)";
+        await abgCands(st, sel, "S");
+      }
+    } else {        // Adresse/POI: LocMatch-Treffer + Koordinaten-Fallback
+      await abgCands(st, sel, null);
+    }
+  } catch (e) {
+    st.err = "NAH.SH-Abgleich fehlgeschlagen: " + String((e && e.message) || e);
+  }
+  st.loading = false;
+  if (routeSel[which] !== sel) return;   // Feld wurde inzwischen anders belegt
+  if (!sel.lid && st.cands && st.cands.length) {
+    if (sel.sn) {
+      // Station: nächstgelegener Treffer (Typ S bevorzugt) automatisch
+      let bi = -1, bd = 1e9;
+      st.cands.forEach((c, i) => {
+        if (c.kind === "coord") return;
+        if (c.d != null && c.d < bd) { bd = c.d; bi = i; }
+      });
+      if (bi < 0) bi = st.cands.findIndex(c => c.kind === "coord");
+      if (bi >= 0) routeAbgPick(which, bi, true);
+    } else {
+      // Adresse/POI: nur EINDEUTIGE Treffer automatisch (≤ 100 m und passende
+      // Hausnummer); sonst Abgleich-Fenster zeigen, Wahl bleibt dem Nutzer.
+      const bi = abgDirectIdx(sel, st.cands);
+      if (bi >= 0) {
+        routeAbgPick(which, bi, true);
+        st.note = "(NAH.SH-Treffer stimmt mit den OSM-Koordinaten überein)";
+      }
+    }
+  }
+  if (!sel.lid && !st.err && sel.lat != null) {   // kein Direkttreffer: OSM-Koordinaten als Standard
+    routeAbgApply(which, "Koordinaten " + sel.lat.toFixed(5) + ", " + sel.lon.toFixed(5),
+      coordLid(sel.name, sel.lat, sel.lon), "A", sel.lat, sel.lon);
+    const ci = st.cands.findIndex(c => c.kind === "coord");
+    if (ci < 0) {
+      st.cands.push({ name: "Koordinaten " + sel.lat.toFixed(5) + ", " + sel.lon.toFixed(5),
+        lid: sel.lid, type: "A", d: 0, kind: "coord" });
+      st.chosen = st.cands.length - 1;
+    } else {   // Zeile stammt schon aus abgCands: nur als gewählt markieren
+      st.cands[ci].lid = sel.lid;
+      st.chosen = ci;
+    }
+    st.note = st.cands.some(c => c.kind === "loc")
+      ? "(NAH.SH passt nicht genau – Standard sind die OSM-Koordinaten, anderen Eintrag antippen)"
+      : "(Koordinaten, nah.sh-kompatibel)";
+  }
+  rtdUpdate();
+}
+function hafasDurMin(d) {   // "HHMMSS" -> Minuten
+  if (!d || d.length < 4) return 0;
+  const t = d.length > 6 ? d.slice(-6) : d.padStart(6, "0");
+  return Number(t.slice(0, 2)) * 60 + Number(t.slice(2, 4));
+}
+function hafasDiffMin(a, b) {   // zwei "HHMMSS"-Zeiten -> Minuten
+  const mv = t => { if (!t) return null; const x = t.length > 6 ? t.slice(-6) : t;
+    return Number(x.slice(0, 2)) * 60 + Number(x.slice(2, 4)); };
+  const x = mv(a), y = mv(b);
+  if (x == null || y == null) return 0;
+  return Math.max(0, y - x);
+}
+// Individuelle Zubringer-Abschnitte: NAH.SH liefert neben WALK und BIKE auch
+// KISS (Kiss & Ride: Auto-Mitfahrt), seltener TAXI/CAR/DEVI. Die Dauer passt
+// jeweils zur Fortbewegungsart (2,5 km in 6 min sind Auto, NICHT zu Fuß!),
+// deshalb dürfen diese Abschnitte nie das Fußweg-Icon bekommen.
+function indKindOf(t) {
+  if (t === "WALK") return "walk";
+  if (t === "BIKE") return "bike";
+  if (t === "KISS") return "kiss";
+  if (t === "TAXI") return "taxi";
+  if (t === "CAR") return "car";
+  if (t === "DEVI") return "devi";
+  return "ind";
+}
+function indIcon(kind) {
+  return kind === "scoot" ? "🛴" : kind === "bike" ? "🚲" : (kind === "kiss" || kind === "car") ? "🚗" :
+    kind === "taxi" ? "🚕" : kind === "devi" ? "🚐" : "🚶";
+}
+function indSuffix(kind) {   // Klartext zur Fortbewegungsart (nur bei Nicht-Fußweg)
+  return kind === "kiss" ? "Kiss & Ride (Auto-Mitfahrt)" : kind === "car" ? "mit dem Auto" :
+    kind === "taxi" ? "mit dem Taxi" : kind === "devi" ? "Rufbus/AST" :
+    kind === "scoot" ? "Roller (Leihfahrrad; inkl. 2 min Holen und Abstellen)" :
+    kind === "ind" ? "individuell" : "";
+}
+// Externes Routing fuer EINEN Weg-Abschnitt (Fuss-/Fahrrad-/Roller-Strecke):
+// Google-Maps-Routenlink mit passendem Fortbewegungsmodus, dasselbe Karten-
+// Symbol (ROUTE_ICON), das auch an Adressen und Haltestellen steht.
+function routeLegExtUrl(a, b, mode) {
+  return "https://www.google.com/maps/dir/?api=1&origin=" + a.lat + "," + a.lon +
+    "&destination=" + b.lat + "," + b.lon + "&travelmode=" + mode;
+}
+function indExtIconHTML(sec) {
+  if (sec.kind !== "walk" && sec.kind !== "bike" && sec.kind !== "scoot") return "";
+  if (sec.fromLat == null || sec.fromLon == null || sec.toLat == null || sec.toLon == null) return "";
+  const mode = sec.kind === "walk" ? "walking" : "bicycling";   // Roller: Fahrrad-Modus ist der naechste
+  const lbl = sec.kind === "walk" ? "Fußweg" : sec.kind === "bike" ? "Fahrrad-Strecke" : "Roller-Strecke";
+  return ' <a class="ricon" target="_blank" rel="noopener" href="' +
+    routeLegExtUrl({ lat: sec.fromLat, lon: sec.fromLon }, { lat: sec.toLat, lon: sec.toLon }, mode) +
+    '" title="' + lbl + ' in einer externen Routing-App öffnen (z. B. Google Maps)" aria-label="' + lbl + ' extern routen">' + ROUTE_ICON + "</a>";
+}
+const SCOOT_APP_LINKS = [   // v1.6.19: Anbieter der Leihroller mit App-Deep-Link: intent:// oeffnet auf Android die App, Fallback Play Store
+  { name: "Voi", pkg: "io.voiapp.voi", web: "https://joinvoi.com/" },
+  { name: "Dott", pkg: "com.ridedott.rider", web: "https://ridedott.com/" },
+  { name: "Bolt", pkg: "ee.mtakso.client", web: "https://bolt.eu/" }];
+const APP_ANDROID = /android/i.test(String(navigator.userAgent || ""));   // v1.6.19: App-Links nur auf Android als intent:
+function scootAppLinkHTML(a) {   // v1.6.19: einzelner Anbieter-Link: Handy oeffnet die APP (ohne Installation den Play Store), sonst die Webseite
+  if (APP_ANDROID && a.pkg)
+    return '<a href="intent://open#Intent;scheme=https;package=' + a.pkg +
+      ';S.browser_fallback_url=' + encodeURIComponent("https://play.google.com/store/apps/details?id=" + a.pkg) +
+      ';end" title="' + a.name + '-App direkt öffnen; ist die App nicht installiert, öffnet der Link ihre Play-Store-Seite">' + a.name + "-App</a>";
+  return '<a href="' + a.web + '" target="_blank" rel="noopener">' + a.name + "</a>";
+}
+function scootAppLinksHTML() {   // v1.6.19: erscheint NUR im Unter-Reiter der gewählten Verbindung (nicht mehr an jeder Karte der Suche)
+  return "Leihroller-Apps öffnen: " + SCOOT_APP_LINKS.map(scootAppLinkHTML).join(" · ");
+}
+function indSecHTML(sec) {   // innerer HTML-Text eines Zubringer-Abschnitts (ohne div)
+  let sfx = sec.sfx != null ? sec.sfx : indSuffix(sec.kind);   // sfx: umgerechnete Fahrrad-/Roller-Strecken
+  return indIcon(sec.kind) + " " + sec.mins + " min" +
+    (sec.distM != null ? " · " + escapeHtml(formatDist(sec.distM)) : "") +
+    (sfx ? " · " + sfx : "") + " · " +
+    escapeHtml(sec.from || "?") + " → " + escapeHtml(sec.to || "?") +
+    indExtIconHTML(sec);
+}
+function routeWhen() {
+  let d = new Date();
+  if (routeSel.time) {
+    const full = String(routeSel.time).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/);
+    if (full) {   // datetime-local: Datum wird wie gewählt respektiert
+      d = new Date(Number(full[1]), Number(full[2]) - 1, Number(full[3]), Number(full[4]), Number(full[5]));
+    } else {
+      const hm = String(routeSel.time).match(/^(\d{1,2}):(\d{2})$/);
+      if (hm) {
+        const t = new Date
