@@ -1,0 +1,1778 @@
+e
+  // Art-Freigaben aus, das Nachrichtenfenster zeigt jede Auslösung trotzdem.
+  if (!alarms.size) return;
+  // Distanz-Wecker: NUR echte Live-Ortung (GPS an ODER v1.6.57: Positions-Feed
+  // des App-Ortungsdienstes). Ohne GPS wuerde die gespeicherte/letzte Position
+  // (eine eingefrorene Konstante!) falsch messen: Der Abstand stimmt nie.
+  const pos = ((gpsState === "on" || nativeGpsActive()) && myPos) ? myPos : null;
+  const nowD = new Date();
+  const nowMin = nowD.getHours() * 60 + nowD.getMinutes();
+  for (const [aKey, a] of [...alarms]) {
+    if (a.paused) continue;   // deaktiviert: nicht prüfen, nicht läuten
+    const stop = stops.find(x => x.shortName === a.sn) || dbStopOf(a.sn) ||   // KVG-Liste oder DB-Bahnhof
+      (a.lat != null ? { lat: a.lat, lon: a.lon } : null);   // Route-Station: Koordinaten direkt aus der Route
+    if (a.dist && pos && stop && dist(pos, stop) <= a.dist) { fireAlarm(aKey, a); continue; }
+    if (a.leadMin != null) {
+      if (Date.now() - (a.lastPoll || 0) > a.leadMin * 30000) {   // alle leadMin/2 Minuten
+        a.lastPoll = Date.now();
+        pollAlarmStop(a);
+      }
+      const depMin = alarmDepMin(a);
+      if (depMin != null) {
+        let d = depMin - nowMin;
+        if (d < -720) d += 1440;
+        if (d <= a.leadMin) { fireAlarm(aKey, a); continue; }
+      }
+    }
+  }
+}
+
+// Wecker-Dialog: erst eine Station des Fahrtverlaufs wählen, dann Distanz ODER
+// Zeit vor Abfahrt sowie Vibration/Weckton einstellen. "Distanz" und "Zeit" sind
+// nur Überschriften, nicht wählbar; gestellt wird erst mit Station und
+// mindestens einer der beiden Bedingungen. Aufruf über die Glocke am "Fahrtverlauf"-Kopf.
+function openAlarmDialog(tripId, preSn) {
+  if (!currentTrip || currentTrip.tripId !== tripId) return;   // nur mit geladenem Fahrtverlauf
+  const tstops = (currentTrip && currentTrip.stops || []);
+  // Vorbelegung-Priorität: läutend > ausgelöst > gestellt; sonst GPS-nahe bzw.
+  // nächste Abfahrts-Station der Fahrt
+  let sn = preSn || null;
+  if (!sn) {
+    const hit = tstops.find(x => ringing.has(tripId + "|" + x.shortName)) ||
+      tstops.find(x => firedAlarms.has(tripId + "|" + x.shortName)) ||
+      tstops.find(x => alarms.has(tripId + "|" + x.shortName));
+    if (hit) sn = hit.shortName;
+  }
+  // Marker für die Stationsauswahl: 📍 GPS steht gerade im Radius dieser Station,
+  // ▶ nächste Abfahrtsstation der Fahrt (erste Station mit Zeit ab jetzt)
+  const mPos = livePos();
+  const mR = isDB(currentTrip.sn) ? STATION_RADIUS_TRAIN_M : STATION_RADIUS_BUS_M;
+  let gpsSn = null, nextSn = null;
+  if (mPos) {
+    for (const x of tstops) {
+      const st = stops.find(s => s.shortName === x.shortName);
+      if (st && dist(mPos, st) < mR) { gpsSn = x.shortName; break; }
+    }
+  }
+  {
+    const n0 = new Date(), nowMin0 = n0.getHours() * 60 + n0.getMinutes();
+    for (const x of tstops) {
+      const t = x.actualTime || x.time || x.plannedTime || "";
+      const [h, m] = t.split(":").map(Number);
+      if (isFinite(h) && isFinite(m) && h * 60 + m >= nowMin0 - 1) { nextSn = x.shortName; break; }
+    }
+  }
+  if (!sn) sn = gpsSn || nextSn;
+  let aKey = null, a = { tripId, sn: "", name: "" }, old = {};
+  let selDist = null, selLead = null;
+  const cfg = alarmCfg();
+  // In der App vibriert die native Brücke auch ohne navigator.vibrate (WebView)
+  const hasVib = !!(navigator.vibrate || window.KvgNative);
+  const wrap = document.createElement("div");
+  wrap.className = "dlgwrap";
+  const chip = (label, val, group) =>
+    '<button class="achip" data-g="' + group + '" data-v="' + val + '">' + label + "</button>";
+  wrap.innerHTML =
+    '<div class="dlg">' +
+    '<div class="dtitle">🦉 Wecker: Linie ' + escapeHtml(currentTrip ? currentTrip.route : "") +
+      " → " + escapeHtml(currentTrip ? currentTrip.direction : "") + "</div>" +
+    '<div class="dim" style="font-size:.78rem;padding:0 0 4px">🦉 wacht und weckt pünktlich</div>' +
+    '<div class="dlabel">Station dieses Fahrtverlaufs</div>' +
+    '<select class="astop"><option value="">– Station wählen –</option>' +
+      tstops.map(x => {
+        const t = x.actualTime || x.time || x.plannedTime || "";
+        const mk = x.shortName === gpsSn ? "📍 " : x.shortName === nextSn ? "▶ " : "";
+        return '<option value="' + escapeHtml(x.shortName) + '"' + (sn === x.shortName ? " selected" : "") + '>' +
+          mk + escapeHtml((t ? t + "  " : "") + x.name) + "</option>";
+      }).join("") + "</select>" +
+    '<div class="dlabel">Distanz</div>' +
+    '<div class="achips">' +
+      chip("250 m", 250, "d") + chip("500 m", 500, "d") + chip("1 km", 1000, "d") + chip("2 km", 2000, "d") +
+      chip("5 km", 5000, "d") + chip("10 km", 10000, "d") + "</div>" +
+    '<div class="doder">ODER</div>' +
+    '<div class="dlabel">Zeit vor gepl. / akt. Abfahrt</div>' +
+    '<div class="achips">' +
+      chip("2 min", 2, "t") + chip("5 min", 5, "t") + chip("10 min", 10, "t") + chip("20 min", 20, "t") + "</div>" +
+    '<div class="dstages">' +
+      '<label class="dstage"><input type="checkbox" class="avib"' + ((old.vib !== false) ? " checked" : "") + (hasVib ? "" : " disabled") +
+        "> Vibration" + (hasVib ? "" : " (Gerät unterstützt es nicht)") + "</label>" +
+      '<label class="dstage"><input type="checkbox" class="atone"' + ((old.tone !== false) ? " checked" : "") + "> Weckton</label>" +
+      '<label class="dstage" title="Pausierter Wecker läutet nicht, bleibt gestellt; native Wecker werden abgemeldet und beim Aktivieren neu geplant">' +
+        '<input type="checkbox" class="apause"' + (old.paused ? " checked" : "") + "> Pausiert</label>" +
+      '<label class="dstage" title="Nachrichtenfenster der 🦉-Wecker offen halten, bis der Haken rausgenommen wird; beim Auslösen erscheint es sowieso">' +
+        '<input type="checkbox" class="amwin"' + ((old.msgWin !== false) ? " checked" : "") + "> Eigenes Nachrichtenfenster</label>" +
+      '<label class="dstage" title="Haken weg blendet nur die Android-Benachrichtigung der 🦉-Wecker aus; der Wecker selbst läuft weiter (Läuten, Vibration und In-App-Fenster bleiben)">' +
+        '<input type="checkbox" class="amand"' + ((old.msgAnd !== false) ? " checked" : "") + "> In Android benachrichtigen</label>" +
+      '<label class="dstage">Ton <select class="asnd">' +
+        ALARM_SOUNDS.map(x => '<option value="' + x[0] + '"' + (x[0] === cfg.snd ? " selected" : "") + ">" + x[1] + "</option>").join("") +
+        "</select></label>" +
+      '<label class="dstage">Lautstärke <input type="range" class="avol" min="0.1" max="1" step="0.05" value="' + cfg.vol + '" title="Weckton-Lautstärke" /></label>' +
+      '<button class="atest" title="Weckton und Vibration sofort ausprobieren">▶ Test</button>' +
+    "</div>" +
+    '<div class="dbtns">' +
+      '<button class="adel" hidden title="Gestellten Wecker entfernen">🗑 Wecker löschen</button>' +
+      '<button class="acancel">Abbrechen</button>' +
+    '<button class="aok" disabled>Wecker stellen</button></div>' +
+    // Im Browser (ohne native Brücke): Hinweis, dass Vibration/Weckton im
+    // Hintergrund nicht funktionieren, plus Download-Link zur APK im selben
+    // Verzeichnis wie diese Seite (relativ, funktioniert überall, wo beide
+    // Dateien zusammen liegen)
+    (window.KvgNative ? "" :
+      '<div class="apkdl">⚠ Im Browser klingelt oder vibriert der Wecker nicht, ' +
+      'während die Seite im Hintergrund ist oder das Display aus ist. ' +
+      'Android-App installieren: <a href="cslk.apk" download="cslk.apk">cslk.apk</a> ' +
+      '(Download im selben Verzeichnis wie diese Seite).</div>') +
+    "</div>";
+  document.body.appendChild(wrap);
+  const okBtn = wrap.querySelector(".aok");
+  const delBtn = wrap.querySelector(".adel");
+  const titleEl = wrap.querySelector(".dtitle");
+  const stopSel = wrap.querySelector(".astop");
+  // Station gewählt: Titel, ggf. gestellten Wecker dieser Station vorbelegen
+  function pickStation(v) {
+    aKey = v ? tripId + "|" + v : null;
+    const stop = tstops.find(x => x.shortName === v);
+    a = { tripId, sn: v, name: stop ? stop.name : v };
+    old = (aKey && alarms.get(aKey)) || {};
+    const mwEl = wrap.querySelector(".amwin");   // v1.6.42: gespeicherten Haken nach dem Stations-Wechsel vorbelegen
+    if (mwEl) mwEl.checked = old.msgWin !== false;
+    const maEl = wrap.querySelector(".amand");   // v1.6.44: Android-Haken ebenfalls nach Station-Wechsel vorbelegen
+    if (maEl) maEl.checked = old.msgAnd !== false;
+    const apEl = wrap.querySelector(".apause");   // v1.6.57: Pause-Haken ebenfalls nach Station-Wechsel vorbelegen
+    if (apEl) apEl.checked = !!old.paused;
+    selDist = old.dist || null;
+    selLead = old.leadMin || null;
+    if (titleEl) titleEl.textContent = aKey ? "Wecker: " + a.name : "Wecker: Station wählen";
+    if (delBtn) delBtn.hidden = !(old.dist || old.leadMin);
+    sync();
+  }
+  const sync = () => {
+    wrap.querySelectorAll(".achip").forEach(c => {
+      const on = c.dataset.g === "d" ? Number(c.dataset.v) === selDist
+                                     : Number(c.dataset.v) === selLead;
+      c.classList.toggle("on", on);
+    });
+    okBtn.disabled = !(selDist || selLead) || !aKey;   // erst mit Station und mindestens einer Bedingung stellbar
+  };
+  if (stopSel) stopSel.addEventListener("change", () => pickStation(stopSel.value));
+  if (sn) pickStation(sn); else sync();
+  wrap.addEventListener("click", e => {
+    if (e.target.closest(".atest")) {   // Test: aktueller Ton + Lautstärke + Vibration
+      const c = { snd: wrap.querySelector(".asnd").value,
+                  vol: Number(wrap.querySelector(".avol").value) };
+      saveAlarmCfg(c);
+      if (wrap.querySelector(".atone").checked) alarmBeep(c.vol, c.snd);
+      if (wrap.querySelector(".avib").checked && hasVib) vibratePattern([200, 100, 200]);
+      return;
+    }
+    const c = e.target.closest(".achip");
+    if (c) {
+      const v = Number(c.dataset.v);
+      if (c.dataset.g === "d") selDist = selDist === v ? null : v;
+      else selLead = selLead === v ? null : v;
+      sync();
+      return;
+    }
+    if (e.target.closest(".adel") && aKey) {   // gestellten Wecker löschen
+      alarms.delete(aKey);
+      saveAlarms();
+      stopRinging(aKey, true);
+      wrap.remove();
+      renderAlarmInd();
+      renderTabs();
+      setLocNote("🔕 Wecker gelöscht: " + a.name);
+      if (currentBus) renderBusPanel();
+      return;
+    }
+    if (e.target.closest(".acancel")) { wrap.remove(); return; }
+    if (e.target.closest(".aok") && aKey && (selDist || selLead)) {
+      const snd = wrap.querySelector(".asnd").value;
+      const vol = Number(wrap.querySelector(".avol").value);
+      saveAlarmCfg({ snd: snd, vol: vol });   // Klang/Lautstärke künftig merken
+      const useVib = hasVib && wrap.querySelector(".avib").checked;
+      const useTone = wrap.querySelector(".atone").checked;
+      firedAlarms.delete(aKey);       // ggf. alten Auslöse-Zustand zurücksetzen
+      alarms.set(aKey, { tripId: a.tripId, sn: a.sn, name: a.name,
+        paused: false,
+        tabSn: currentBus ? currentBus.sn : (currentStop ? currentStop.shortName : null),
+        dist: selDist, leadMin: selLead,
+        vib: useVib, tone: useTone, snd: snd, vol: vol, lastPoll: 0,
+        msgWin: !!(wrap.querySelector(".amwin") && wrap.querySelector(".amwin").checked),   // v1.6.42: eigenes 🦉-Nachrichtenfenster
+        msgAnd: !!(wrap.querySelector(".amand") && wrap.querySelector(".amand").checked),   // v1.6.44: Android-Benachrichtigung (nur Anzeige)
+        paused: !!(wrap.querySelector(".apause") && wrap.querySelector(".apause").checked) });   // v1.6.57: pausiert = läutet nicht, bleibt gestellt
+      saveAlarms();
+      // Zeit-Wecker an die App übergeben: AlarmManager klingelt auch bei
+      // ausgeschaltetem Display / im Hintergrund (Distanz-Wecker nur offen)
+      const usePause = !!(wrap.querySelector(".apause") && wrap.querySelector(".apause").checked);
+      if (selLead && !usePause && artState("clk") !== "off") {   // v1.6.50: Art gesperrt / v1.6.57: pausiert = kein nativer Wecker
+        const ms = nativeAlarmEpoch(aKey, selLead);
+        if (ms != null) nativeCall("setAlarm", aKey, String(ms), a.name,
+          JSON.stringify({ lead: selLead, vib: useVib && artOn("clk", "vib"), tone: useTone && artOn("clk", "snd"), snd: snd, vol: vol }));
+      }
+      wrap.remove();
+      renderAlarmInd();
+      renderTabs();
+      setLocNote("🔔 Wecker gestellt: " + a.name +
+        (selDist ? " · " + (selDist >= 1000 ? selDist / 1000 + " km" : selDist + " m") : "") +
+        (selDist && selLead ? " oder " : "") +
+        (selLead ? selLead + " min vor Abfahrt" : "") +
+        (selDist && gpsState !== "on" ? " · ⚠ Distanz misst nur mit aktiver GPS-Ortung (◎ oben einschalten), sonst bleibt der Wecker stumm" : "") +
+        (selDist && window.KvgNative ? " · klingelt in der App dank Geofence auch bei ausgeschaltetem Display" : ""));
+      if (currentBus) renderBusPanel();
+    }
+  });
+}
+
+// ---------- Glocke in der gewählten Route: Wecker für die GESAMT-Route ----------
+// Stations-Liste der gewählten Route: alle Haltestellen aller Fahrzeug-Abschnitte
+// in Fahrtrichtung gemeinsam (Zubringer haben keine Haltestellen). Jede Station
+// wird auf eine KVG-/DB-Station abgebildet (exakter Name, sonst Koordinate
+// <= 250 m); fremde Stationen bekommen ein Pseudo-sn UND die Koordinaten aus
+// der Route mit, damit Distanz-Wecker und Geofence auch dort arbeiten.
+function routeAlarmStations(rc) {
+  const out = [];
+  const con = rc && rc.con;
+  const norm = s => String(s || "").toLowerCase().replace(/[^a-z0-9äöüß]/g, "");
+  (con && con.secs || []).forEach(sec => {
+    if (!sec || sec.kind !== "jny") return;
+    const sts = sec.stops || [];   // die Segment-Liste bleibt immer die Basis (Erweiterung nur Anzeige)
+    sts.forEach(st => {
+      if (!st || st.name == null) return;
+      const stN = norm(String(st.name).replace(/\s*\(DB\)\s*$/, ""));
+      const byName = stops.find(s => norm(String(s.name || "").replace(/\s*\(DB\)\s*$/, "")) === stN);
+      let sn = byName ? byName.shortName : null;
+      if (!sn && st.lat != null && st.lon != null) {
+        let best = null;
+        for (const s of stops) {
+          if (s.lat == null || s.lon == null) continue;
+          const d = dist(st, s);
+          if (d < 250 && (!best || d < best.d)) best = { s: s, d: d };
+        }
+        sn = best ? best.s.shortName : null;
+      }
+      if (!sn) sn = "N:" + stN;
+      if (out.some(x => x.jid === sec.jid && x.sn === sn)) return;   // Durchgang im selben Lauf nur einmal
+      out.push({ jid: sec.jid, tripId: "rt!" + sec.jid, sn: sn, name: String(st.name),
+        lat: st.lat, lon: st.lon, rail: !!sec.rail,
+        time: (st.dR || st.dS || st.aR || st.aS || "") });
+    });
+  });
+  out.forEach(x => { x.aKey = x.tripId + "|" + x.sn; });
+  return out;
+}
+// Wecker-Dialog der Route: baugleich mit dem Fahrverlauf-Dialog (gelbe Glocke,
+// Distanz ODER Zeit vor Abfahrt, Vibration/Weckton/Test/Löschen), nur dass die
+// Stations-Auswahl ALLE Busse und Bahnen der Gesamt-Route umfasst.
+function openRouteAlarmDialog() {
+  const rc = routeChosen[routeActive] || routeChosen[0];
+  if (!rc || !rc.con) return;
+  const c = rc.con;
+  const ents = routeAlarmStations(rc);
+  if (!ents.length) { setLocNote("Diese Route hat keine Haltestellen für einen Wecker (nur Zubringer)."); return; }
+  // Marker für die Stationsauswahl: 📍 GPS steht im Stations-Radius,
+  // ▶ nächste Station der Route (erste Abfahrt ab jetzt)
+  const mPos = livePos();
+  let gpsKey = null, nextKey = null;
+  if (mPos) {
+    for (const x of ents) {
+      if (x.lat == null) continue;
+      if (dist(mPos, x) <= (x.rail ? STATION_RADIUS_TRAIN_M : STATION_RADIUS_BUS_M)) { gpsKey = x.aKey; break; }
+    }
+  }
+  {
+    const n0 = new Date(), nowMin0 = n0.getHours() * 60 + n0.getMinutes();
+    for (const x of ents) {
+      const parts = (x.time || "").split(":").map(Number);
+      if (parts.length >= 2 && isFinite(parts[0]) && isFinite(parts[1]) &&
+          parts[0] * 60 + parts[1] >= nowMin0 - 1) { nextKey = x.aKey; break; }
+    }
+  }
+  // Vorbelegung: läutend > ausgelöst > gestellt; sonst GPS-nah bzw. nächste
+  let selKey = null;
+  {
+    const hit = ents.find(x => ringing.has(x.aKey)) || ents.find(x => firedAlarms.has(x.aKey)) ||
+      ents.find(x => alarms.has(x.aKey));
+    selKey = hit ? hit.aKey : (gpsKey || nextKey);
+  }
+  let aKey = null, a = { tripId: "", sn: "", name: "" }, old = {};
+  let selDist = null, selLead = null;
+  const cfg = alarmCfg();
+  const hasVib = !!(navigator.vibrate || window.KvgNative);
+  const wrap = document.createElement("div");
+  wrap.className = "dlgwrap";
+  const chip = (label, val, group) =>
+    '<button class="achip" data-g="' + group + '" data-v="' + val + '">' + label + "</button>";
+  wrap.innerHTML =
+    '<div class="dlg">' +
+    '<div class="dtitle">🦉 Wecker: Route ' + c.dep + " – " + c.arr + "</div>" +
+    '<div class="dim" style="font-size:.78rem;padding:0 0 4px">🦉 wacht und weckt pünktlich</div>' +
+    '<div class="dlabel">Station dieser Gesamt-Route (' + ents.length + ')</div>' +
+    '<select class="astop"><option value="">– Station wählen –</option>' +
+      ents.map(x => {
+        const mk = x.aKey === gpsKey ? "📍 " : x.aKey === nextKey ? "▶ " : "";
+        const arm = (alarms.has(x.aKey) || firedAlarms.has(x.aKey)) ? "🦉 " : "";
+        return '<option value="' + escapeHtml(x.aKey) + '"' + (selKey === x.aKey ? " selected" : "") + '>' +
+          mk + arm + escapeHtml((x.time ? x.time + "  " : "") + x.name) + "</option>";
+      }).join("") + "</select>" +
+    '<div class="dlabel">Distanz</div>' +
+    '<div class="achips">' +
+      chip("250 m", 250, "d") + chip("500 m", 500, "d") + chip("1 km", 1000, "d") + chip("2 km", 2000, "d") +
+      chip("5 km", 5000, "d") + chip("10 km", 10000, "d") + "</div>" +
+    '<div class="doder">ODER</div>' +
+    '<div class="dlabel">Zeit vor gepl. / akt. Abfahrt</div>' +
+    '<div class="achips">' +
+      chip("2 min", 2, "t") + chip("5 min", 5, "t") + chip("10 min", 10, "t") + chip("20 min", 20, "t") + "</div>" +
+    '<div class="dstages">' +
+      '<label class="dstage"><input type="checkbox" class="avib"' + ((old.vib !== false) ? " checked" : "") + (hasVib ? "" : " disabled") +
+        "> Vibration" + (hasVib ? "" : " (Gerät unterstützt es nicht)") + "</label>" +
+      '<label class="dstage"><input type="checkbox" class="atone"' + ((old.tone !== false) ? " checked" : "") + "> Weckton</label>" +
+      '<label class="dstage" title="Pausierter Wecker läutet nicht, bleibt gestellt; native Wecker werden abgemeldet und beim Aktivieren neu geplant">' +
+        '<input type="checkbox" class="apause"' + (old.paused ? " checked" : "") + "> Pausiert</label>" +
+      '<label class="dstage" title="Nachrichtenfenster der 🦉-Wecker offen halten, bis der Haken rausgenommen wird; beim Auslösen erscheint es sowieso">' +
+        '<input type="checkbox" class="amwin"' + ((old.msgWin !== false) ? " checked" : "") + "> Eigenes Nachrichtenfenster</label>" +
+      '<label class="dstage" title="Haken weg blendet nur die Android-Benachrichtigung der 🦉-Wecker aus; der Wecker selbst läuft weiter (Läuten, Vibration und In-App-Fenster bleiben)">' +
+        '<input type="checkbox" class="amand"' + ((old.msgAnd !== false) ? " checked" : "") + "> In Android benachrichtigen</label>" +
+      '<label class="dstage">Ton <select class="asnd">' +
+        ALARM_SOUNDS.map(x => '<option value="' + x[0] + '"' + (x[0] === cfg.snd ? " selected" : "") + ">" + x[1] + "</option>").join("") +
+        "</select></label>" +
+      '<label class="dstage">Lautstärke <input type="range" class="avol" min="0.1" max="1" step="0.05" value="' + cfg.vol + '" title="Weckton-Lautstärke" /></label>' +
+      '<button class="atest" title="Weckton und Vibration sofort ausprobieren">▶ Test</button>' +
+    "</div>" +
+    '<div class="dbtns">' +
+      '<button class="adel" hidden title="Gestellten Wecker entfernen">🗑 Wecker löschen</button>' +
+      '<button class="acancel">Abbrechen</button>' +
+    '<button class="aok" disabled>Wecker stellen</button></div>' +
+    (window.KvgNative ? "" :
+      '<div class="apkdl">⚠ Im Browser klingelt oder vibriert der Wecker nicht, ' +
+      'während die Seite im Hintergrund ist oder das Display aus ist. ' +
+      'Android-App installieren: <a href="cslk.apk" download="cslk.apk">cslk.apk</a> ' +
+      '(Download im selben Verzeichnis wie diese Seite).</div>') +
+    "</div>";
+  document.body.appendChild(wrap);
+  const okBtn = wrap.querySelector(".aok");
+  const delBtn = wrap.querySelector(".adel");
+  const titleEl = wrap.querySelector(".dtitle");
+  const stopSel = wrap.querySelector(".astop");
+  // Station gewählt: Titel, ggf. gestellten Wecker dieser Station vorbelegen
+  function pickStation(v) {
+    aKey = v || null;
+    const ent = ents.find(x => x.aKey === v);
+    a = ent ? { tripId: ent.tripId, sn: ent.sn, name: ent.name, jid: ent.jid,
+      rtName: ent.name, lat: ent.lat, lon: ent.lon } : a;
+    old = (aKey && alarms.get(aKey)) || {};
+    const mwEl = wrap.querySelector(".amwin");   // v1.6.42: gespeicherten Haken nach dem Stations-Wechsel vorbelegen
+    if (mwEl) mwEl.checked = old.msgWin !== false;
+    const maEl = wrap.querySelector(".amand");   // v1.6.44: Android-Haken ebenfalls nach Station-Wechsel vorbelegen
+    if (maEl) maEl.checked = old.msgAnd !== false;
+    const apEl = wrap.querySelector(".apause");   // v1.6.57: Pause-Haken ebenfalls nach Station-Wechsel vorbelegen
+    if (apEl) apEl.checked = !!old.paused;
+    selDist = old.dist || null;
+    selLead = old.leadMin || null;
+    if (titleEl) titleEl.textContent = aKey ? "Wecker: " + a.name : "Wecker: Station wählen";
+    if (delBtn) delBtn.hidden = !(old.dist || old.leadMin);
+    sync();
+  }
+  const sync = () => {
+    wrap.querySelectorAll(".achip").forEach(c => {
+      const on = c.dataset.g === "d" ? Number(c.dataset.v) === selDist
+                                     : Number(c.dataset.v) === selLead;
+      c.classList.toggle("on", on);
+    });
+    okBtn.disabled = !(selDist || selLead) || !aKey;
+  };
+  if (stopSel) stopSel.addEventListener("change", () => pickStation(stopSel.value));
+  if (selKey) pickStation(selKey); else sync();
+  wrap.addEventListener("click", e => {
+    if (e.target.closest(".atest")) {
+      const c = { snd: wrap.querySelector(".asnd").value,
+                  vol: Number(wrap.querySelector(".avol").value) };
+      saveAlarmCfg(c);
+      if (wrap.querySelector(".atone").checked) alarmBeep(c.vol, c.snd);
+      if (wrap.querySelector(".avib").checked && hasVib) vibratePattern([200, 100, 200]);
+      return;
+    }
+    const cEl = e.target.closest(".achip");
+    if (cEl) {
+      const v = Number(cEl.dataset.v);
+      if (cEl.dataset.g === "d") selDist = selDist === v ? null : v;
+      else selLead = selLead === v ? null : v;
+      sync();
+      return;
+    }
+    if (e.target.closest(".adel") && aKey) {
+      alarms.delete(aKey);
+      saveAlarms();
+      stopRinging(aKey, true);
+      wrap.remove();
+      renderAlarmInd();
+      renderTabs();
+      setLocNote("🔕 Wecker gelöscht: " + a.name);
+      if (routePanel && !routePanel.hidden) renderRoutePanel();
+      return;
+    }
+    if (e.target.closest(".acancel")) { wrap.remove(); return; }
+    if (e.target.closest(".aok") && aKey && (selDist || selLead)) {
+      const snd = wrap.querySelector(".asnd").value;
+      const vol = Number(wrap.querySelector(".avol").value);
+      saveAlarmCfg({ snd: snd, vol: vol });
+      const useVib = hasVib && wrap.querySelector(".avib").checked;
+      const useTone = wrap.querySelector(".atone").checked;
+      firedAlarms.delete(aKey);
+      alarms.set(aKey, { tripId: a.tripId, sn: a.sn, name: a.name,
+        jid: a.jid, rtName: a.rtName, lat: a.lat, lon: a.lon,   // Route-Wecker: Zeit aus der Route
+        paused: false,
+        tabSn: null,   // gehört der Route, keinem Reiter: überlebt Reiter-Schließen
+        dist: selDist, leadMin: selLead,
+        vib: useVib, tone: useTone, snd: snd, vol: vol, lastPoll: 0,
+        msgWin: !!(wrap.querySelector(".amwin") && wrap.querySelector(".amwin").checked),   // v1.6.42: eigenes 🦉-Nachrichtenfenster
+        msgAnd: !!(wrap.querySelector(".amand") && wrap.querySelector(".amand").checked),   // v1.6.44: Android-Benachrichtigung (nur Anzeige)
+        paused: !!(wrap.querySelector(".apause") && wrap.querySelector(".apause").checked) });   // v1.6.57: pausiert = läutet nicht, bleibt gestellt
+      saveAlarms();
+      const usePause = !!(wrap.querySelector(".apause") && wrap.querySelector(".apause").checked);
+      if (selLead && !usePause && artState("clk") !== "off") {   // v1.6.57: pausiert = kein nativer Wecker
+        const ms = nativeAlarmEpoch(aKey, selLead);
+        if (ms != null) nativeCall("setAlarm", aKey, String(ms), a.name,
+          JSON.stringify({ lead: selLead, vib: useVib && artOn("clk", "vib"), tone: useTone && artOn("clk", "snd"), snd: snd, vol: vol }));
+      }
+      wrap.remove();
+      renderAlarmInd();
+      renderTabs();
+      setLocNote("🔔 Wecker gestellt: " + a.name +
+        (selDist ? " · " + (selDist >= 1000 ? selDist / 1000 + " km" : selDist + " m") : "") +
+        (selDist && selLead ? " oder " : "") +
+        (selLead ? selLead + " min vor Abfahrt" : "") +
+        (selDist && gpsState !== "on" ? " · ⚠ Distanz misst nur mit aktiver GPS-Ortung (◎ oben einschalten), sonst bleibt der Wecker stumm" : "") +
+        (selDist && window.KvgNative ? " · klingelt in der App dank Geofence auch bei ausgeschaltetem Display" : ""));
+      if (routePanel && !routePanel.hidden) renderRoutePanel();
+    }
+  });
+}
+
+// ---------- Zustand übertragen (Export/Import, z. B. für die Android-App) ----------
+// localStorage hängt am Origin: Seite vom Server geladen und Seite in der App
+// (file://) sind verschiedene Origins mit getrennten Speichern. Der Zustand
+// (Haltestellen-/Adressfavoriten, aktive Startadresse, letzter Standort,
+// Einstellungen) wird deshalb als kompakter Code exportiert und in der App
+// (Menü "Zustand importieren") oder auf einer anderen Installation importiert.
+// v1.6.57: Eichhörnchen-Alarme (kvg-packalarms) und die Art-Freigaben
+// (kvg-artcfg, Läuten/Vibration/Android je Art) reisen im Zustand-Export mit,
+// ebenso wie Wecker (kvg-alarms), Wecker-Klang (kvg-alarmcfg) und die
+// 🕊️-Zieleinstellungen (kvg-fhstop, inklusive der Pausiert-Zustände).
+const STATE_KEYS = ["kvg-favs", "kvg-addrfavs", "kvg-addr", "kvg-pos", "kvg-font", "kvg-alarmcfg", "kvg-view", "kvg-fhstop", "kvg-sortgps", "kvg-alarms", "kvg-alarms-off", "kvg-vehcfg", "kvg-packalarms", "kvg-artcfg", "kvg-mutecycle", "kvg-depfilter"];
+// Offene Reiter in kvg-view sichern: Stationen (Kette Haltestelle -> Buslinie
+// -> Fahrtverlauf, plus eigener Reiter-Name und UID für die Reihenfolge),
+// alle parallelen Route-Reiter (Name, Start/Ziel, Zeit) und seit v1.5.6 auch
+// die MM-Reiter (Micromobility) samt ihren uebernommenen Routen. saveView
+// läuft bei jeder Reiter-Änderung (renderTabs), die Reiter erscheinen nach
+// Neustart oder Import wieder.
+function saveView() {
+  try {
+    saveActiveTab();   // sichert auch den aktiven Route-Reiter in sein Objekt
+    const payload = {   // v1.6.23: erst Objekt bauen, dann speichern (Quota-Fallback unten)
+      tabs: tabs.map(t => {
+        const trips = (t.trips || []).map(b =>
+          ({ sn: b.sn, tripId: b.tripId, tripOpen: !!b.tripOpen }));
+        const ab = (t.trips || [])[t.activeTrip];
+        return { sn: t.sn, name: t.name || "", uid: t.uid || "",
+          bus: ab ? { sn: ab.sn, tripId: ab.tripId, tripOpen: !!ab.tripOpen } : null,
+          trips: trips,
+          remote: (t.remote ? { shortName: t.remote.shortName, name: t.remote.name,
+            lat: t.remote.lat, lon: t.remote.lon, lid: t.remote.lid || "",
+            extId: t.remote.extId || "", svc: t.remote.svc || "nahsh",
+            rId: t.remote.rId || null } : null) };   // v1.5.0: Fern-Stationen überdauern Neustart/Import
+      }),
+      // v1.6.23 (Timo): Route-Reiter ueberleben den Neustart MIT ihrem Inhalt -
+      // Trefferliste, gewaehlte Verbindung (Signatur + Verlaufszustand), Fehler.
+      rtabs: routeTabs.map(rt => ({ name: rt.name || "", uid: rt.uid || "", sel: rt.sel,
+        sub: (rt.sub == null ? -1 : rt.sub), searched: !!rt.searched, err: rt.err || null,
+        cons: rt.cons || [],
+        chosen: (rt.chosen || []).map(ch => ({
+          sig: (ch && ch.sig) || "",
+          secOpen: (ch && Array.isArray(ch.secOpen)) ? ch.secOpen : [] })) })),
+      slim: 0,
+      mmtabs: mmTabs.map(mt => ({ uid: mt.uid || "", stId: (mt.stId == null ? null : mt.stId),   // v1.5.6: MM-Reiter samt Routen
+        name: mt.name || "", routes: (mt.routes || []).filter(mm => mm && typeof mm === "object"),
+        active: (mt.active == null ? -1 : mt.active), more: (mt.more || {}) })),
+      mmactive: mmActiveTab, mmactiveOn: mmTabActive ? 1 : 0,
+      ractive: routeActiveTab, ractiveOn: routeTabActive ? 1 : 0,
+      ord: barOrd,
+      active: Math.max(0, activeTab) };
+    try {
+      localStorage.setItem("kvg-view", JSON.stringify(payload));
+    } catch (q) {   // Quota: Route-Reiter ohne Ergebnis-Inhalt (Start/Ziel steht trotzdem wieder da)
+      payload.rtabs = payload.rtabs.map(rt => ({ name: rt.name, uid: rt.uid, sel: rt.sel }));
+      payload.slim = 1;
+      try { localStorage.setItem("kvg-view", JSON.stringify(payload)); } catch (q2) {}
+    }
+  } catch (e) {}
+}
+function kvgExportState() {
+  saveView();   // kvg-view (offene Reiter, Reihenfolge, Route-Reiter) frisch in den Export
+  const o = {};
+  for (const k of STATE_KEYS) {
+    const v = localStorage.getItem(k);
+    if (v != null) o[k] = v;
+  }
+  return btoa(unescape(encodeURIComponent(JSON.stringify(o))));
+}
+// Von der Android-App aufgerufen: Sprung aus einer Wecker-Benachrichtigung
+// direkt in den Reiter des Weckers (aus MainActivity, Intent-Extra "tab").
+// v1.6.23 (Timo): Reiter-Inhalt soll das Beenden der App ueberleben - deshalb
+// wird der Zustand auch beim Verstecken der Seite und beim pagehide gesichert
+// (Android killt den Prozess oft ohne weiteren JS-Tick mehr).
+window.addEventListener("pagehide", () => { try { saveActiveTab(); saveView(); } catch (e) {} });
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") { try { saveActiveTab(); saveView(); } catch (e) {} }
+});
+window.kvgGotoTab = function (sn) {
+  try {
+    if (!sn) return "err";
+    // v1.6.49 (Timo-Wunsch 27.11.2026): Tap auf die 🐿️-Android-Nachricht
+    // oeffnet das Eichhoernchen-Nachrichtenfenster in der App - auch wenn es
+    // per ✕ zugemacht wurde (Haken-Regel/versteckt wird rueckgaengig gemacht).
+    if (sn === "eichhoernchen") {
+      const fw = pkgMsgEnsure();
+      fw.hidden = false; fw.dataset.open = "1"; delete fw.dataset.hide; fw.dataset.force = "1";
+      setLocNote("🐿️ Eichhörnchen-Alarm-Fenster geöffnet (aus der Android-Benachrichtigung).");
+      return "ok";
+    }
+    const i = tabs.findIndex(t => t.sn === sn);
+    if (i >= 0) { activateTab(i, false); alarmList.hidden = true; return "ok"; }
+    return "nofound";
+  } catch (e) { return "err"; }
+};
+
+window.kvgImportState = function (code) {
+  try {
+    const o = JSON.parse(decodeURIComponent(escape(atob(String(code).trim()))));
+    let n = 0;
+    for (const k of STATE_KEYS) if (k in o) { try { localStorage.setItem(k, o[k]); } catch (e) {} n++; }
+    if (!n) throw new Error("leer");
+    setLocNote("Zustand übernommen (" + n + " Einträge) – lade neu …");
+    setTimeout(() => location.reload(), RELOAD_DELAY_MS);
+    return "ok";
+  } catch (e) {
+    setLocNote("Zustand-Code ungültig.");
+    return "err";
+  }
+};
+// ⇅ Export/Import als aufklappbare Fuß-Sektion (unter „Über diese App“): beim
+// Öffnen wird der Export-Code frisch erzeugt; Kopieren/Übernehmen laufen direkt
+// in der Sektion – kein eigener Dialog/Overlay mehr, der Zustands-Knopf im
+// Kopf entfällt.
+(function initStateSec() {
+  const sec = document.getElementById("stateSec");
+  if (!sec) return;
+  sec.addEventListener("toggle", () => {
+    if (sec.open) {
+      const ta = document.getElementById("stateExp");
+      if (ta) ta.value = kvgExportState();
+    }
+  });
+  document.getElementById("stateCopy").addEventListener("click", () => {
+    const ta = document.getElementById("stateExp");
+    try {
+      if (ta && ta.select) ta.select();
+      if (document.execCommand) document.execCommand("copy");
+      setLocNote("Zustands-Code kopiert.");
+    } catch (err) { setLocNote("Code markiert – bitte selbst kopieren."); }
+  });
+  document.getElementById("stateGo").addEventListener("click", () => {
+    const ta = document.getElementById("stateImp");
+    if (ta && ta.value) kvgImportState(ta.value);
+  });
+})();
+
+// ---------- 🐞 Support / Bugreport: Zustand als Text in einer E-Mail ----------
+// Der Support-Knopf im Fuß (zwischen „⇅ Export/Import“ und „Impressum“) öffnet
+// einen Bestätigungs-Dialog: Problembeschreibung eintragen, ausdrücklich
+// bestätigen, dass App-Daten mitgesendet werden, und per Checkbox auswählen,
+// welche Inhalte als Text in die E-Mail wandern (Suchfelder, offene Route-,
+// Stations- und MM-Reiter samt Unter-Reitern mit Fahrplänen und Zeiten,
+// Favoriten; je Reiter-Art sind alle gerade offenen Reiter vorausgewählt). Die E-Mail selbst geht
+// als mailto:-Link an das installierte E-Mail-Programm (support@pixcaelium.de,
+// Betreff „Bugreport CitySurfer v…“): Sie öffnet sich UNGESENDET – im
+// E-Mail-Programm lässt sich vor dem Absenden noch jede Zeile ansehen,
+// kürzen oder löschen.
+function supportDelayTxt(d) {
+  return d == null ? "" : " (" + (d > 0 ? "+" + d + "m" : d < 0 ? d + "m" : "0m") + ")";
+}
+// Abfahrtsliste einer Station als Klartext-Zeilen (früher, Live, geplant):
+// dasselbe Sichtbarkeits-Fenster wie in der Anzeige (depWindow), nur flach.
+function supportDepsText(v) {
+  if (!v) return "";
+  const w = depWindow(v, 0);
+  const rows = [];
+  const one = (d, ts, tag) => {
+    if (d == null) return;
+    rows.push("    " + followClock((ts || v.fetchTs || 0) + (d.actualRelativeTime || 0) * 1000) +
+      "  Linie " + (d.line || "?") + " nach " + (d.direction || "?") +
+      (tag ? "  [" + tag + "]" : ""));
+  };
+  (v.earlier || []).forEach(d => one(d, v.earlierTs, "früher geladen"));
+  (v.deps || []).forEach(d => one(d, v.fetchTs,
+    d.planned || d.status === "PLANNED" ? "geplant" : "Echtzeit"));
+  w.plannedVisible.forEach(d => one(d, v.plannedTs, "geplant"));
+  return rows.join("\n");
+}
+// Ein Route-Reiter als Text: Suche, Verbindungsvorschläge und die geöffneten
+// Verbindungs-Unter-Reiter je Abschnitt inklusive aufgekauften Verläufen.
+function supportRouteTabText(idx) {
+  const rt = routeTabs[idx];
+  if (!rt) return "";
+  const sel = rt.sel || {};
+  let h = "Route-Reiter " + (idx + 1) + ": „" + defTabName("r", rt) + "“" +
+    (sel.time ? " · Suche ab " + sel.time.replace("T", " ") : "");
+  const cons = rt.cons || [];
+  h += "\n  Verbindungsvorschläge: " + (cons.length ? String(cons.length) :
+    "keine (noch nicht gesucht oder nichts gefunden)");
+  cons.forEach(c => {
+    h += "\n    " + c.dep + "–" + c.arr + " (" + c.dur + " min, " + (c.chg || 0) + "× umsteigen)";
+  });
+  if (rt.err) h += "\n  Suchfehler: " + rt.err;
+  const chosen = rt.chosen || [];
+  h += "\n  Unter-Reiter (geöffnete Verbindungen): " + chosen.length;
+  chosen.forEach((rc, i) => {
+    const c = rc.con || {};
+    h += "\n    [" + (i + 1) + "] " + c.dep + "–" + c.arr + " (" + c.dur + " min, " +
+      (c.chg || 0) + "× umsteigen)";
+    (c.secs || []).forEach((sec, si) => {
+      if (sec.kind === "jny") {
+        h += "\n      Linie " + (sec.line || "?") + " nach " + (sec.dir || "?") +
+          ": ab " + (sec.from || "?") + " " + (sec.dep || "?") + supportDelayTxt(sec.depDelay) +
+          " an " + (sec.to || "?") + " " + (sec.arr || "?") + supportDelayTxt(sec.arrDelay);
+        if (rc.secOpen && rc.secOpen[si] && (sec.stops || []).length)
+          h += "\n        Verlauf (Station gep./aktuell): " +
+            sec.stops.map(st => st.name + " " + (st.dS || st.aS || "–") + "/" +
+              (st.dR || st.aR || "–")).join("; ");
+      } else {
+        h += "\n      " + (sec.kind === "walk" ? "Fußweg" : sec.kind) + " " +
+          (sec.from || "?") + " → " + (sec.to || "?") + ": " +
+          (sec.mins != null ? sec.mins : "?") + " min" +
+          (sec.distM != null ? " (" + sec.distM + " m)" : "") +
+          (sec.sfx ? " · " + sec.sfx : "");
+      }
+    });
+  });
+  return h;
+}
+// Ein MM-Reiter als Text (v1.4.15): Abholstation und je übernommener Leihrad-
+// Route Start, Abholrad, Rückgabe, Ziel und geplante Ankunft als Zeilen.
+function supportMMTabText(idx) {
+  const mt = mmTabs[idx];
+  if (!mt) return "";
+  let h = "MM-Reiter " + (idx + 1) + ": „" + ((mt.name != null && mt.name) ? mt.name : "Leihstation") + "“ (Abholstation)";
+  const d = donkeyCache && donkeyCache.d;
+  if (mt.stId != null && d && (d.s || []).length) {
+    const stn = (d.s || []).find(x => x && x.id === mt.stId);
+    if (stn && stn.name) h += " · " + stn.name;
+  }
+  const routes = mt.routes || [];
+  h += "\n  Übernommene MM-Routen: " + routes.length;
+  routes.forEach((mm, i) => {
+    h += "\n    [" + (i + 1) + "] Start " + ((mm.from && mm.from.name) || "?") +
+      " → Ziel " + ((mm.dest && mm.dest.name) || "?") +
+      ", geplante Ankunft " + mmClockOfMs(mm.planArrMs) + " Uhr" +
+      (mm.tot != null ? ", Gesamtzeit " + mm.tot + " min" : "");
+    h += "\n      Abholrad #" + bikeShortId(mm.bike && mm.bike.id) +
+      ((mm.bike && mm.bike.t) ? " (" + (mm.bike.t === "ebike" ? "E-Bike" : "Standardrad") + ")" : "") +
+      ((mm.bike && mm.bike.fu != null) ? ", Akku " + mm.bike.fu + " %" : "");
+    h += "\n      Fußweg " + (mm.w1 != null ? mm.w1 : "?") +
+      " min · Radfahrt " + (mm.rb != null ? mm.rb : "?") +
+      " min · Rückgabe " + ((mm.drop && mm.drop.name) || "?") +
+      " · Fußweg " + (mm.w2 != null ? mm.w2 : "?") + " min";
+  });
+  return h;
+}
+// Ein Stations-Reiter als Text: Abfahrtsliste plus die geöffneten Fahrt-
+// Verläufe (Unter-Reiter) mit allen Halten und Ist-/Planzeiten.
+function supportStopTabText(idx) {
+  const t = tabs[idx];
+  if (!t) return "";
+  let h = "Stations-Reiter " + (idx + 1) + ": „" + defTabName("s", t) + "“";
+  const depTxt = supportDepsText(stopViews.get(t.sn));
+  h += "\n  Abfahrtsliste: " + (depTxt ? "\n" + depTxt : "(keine Daten geladen)");
+  const trips = t.trips || [];
+  h += "\n  Unter-Reiter (geöffnete Fahrten): " + trips.length;
+  trips.forEach((ab, i) => {
+    const trip = ab.trip;
+    h += "\n    [" + (i + 1) + "] Fahrt " + (ab.tripId || "?") +
+      (trip && trip.route ? " – Linie " + trip.route + " nach " + (trip.direction || "?") : "") +
+      (trip && (trip.stops || []).length ?
+        " (Verlauf geladen" + (ab.tripOpen ? "" : ", zugeklappt") + ")" :
+        " (Fahrtverlauf nicht geladen)");
+    if (trip && (trip.stops || []).length) {
+      h += "\n      Halte (Station gep./aktuell): " + trip.stops.map(s => {
+        const key = s.key || (s.shortName + "|" + (trip.tripId || ab.tripId || ""));
+        const dl = (trip.delay || {})[key] || null;
+        return s.name + " " + ((dl && dl.plannedTime) || s.plannedTime || "–") + "/" +
+          (s.time || (dl && dl.actualTime) || "–");
+      }).join("; ");
+    }
+  });
+  return h;
+}
+function supportAddrFavText() {
+  if (!addrFavs.length) return "Adress-Favoriten: keine";
+  return "Adress-Favoriten (" + addrFavs.length + "):\n" +
+    addrFavs.map((f, i) => "    " + (i + 1) + ". " + (f.label || "?") +
+      (f.lat != null && f.lon != null ? " (" + f.lat + ", " + f.lon + ")" : "") +
+      (f.name ? " [" + f.name + "]" : "")).join("\n");
+}
+function supportStopFavText() {
+  if (!favs.length) return "Stations-Favoriten: keine";
+  return "Stations-Favoriten (" + favs.length + "):\n" +
+    favs.map((sn, i) => {
+      const s = stops.find(x => x.shortName === sn);
+      return "    " + (i + 1) + ". „" + (s ? s.name : sn) + "“ (" + sn + ")";
+    }).join("\n");
+}
+// Assembliert den Gesamt-Zustand: cfg = { stamp, ver, appVer, gps,
+// problem, addr, addrQ, pos, addrSug, stopS, stopQ, stopSug,
+// rtabIdx, stabIdx, mtabIdx, addrFav, stopFav }.
+function supportStateText(cfg) {
+  let h = "CitySurfers-Zustand vom " + cfg.stamp + "\n" +
+    "Service-Version: " + (cfg.ver || "?") +
+    (cfg.appVer ? " · " + cfg.appVer : "") +
+    (cfg.gps ? " · GPS " + cfg.gps : "");
+  if (cfg.problem) h += "\n\n== Problembeschreibung ==\n" + cfg.problem;
+  if (cfg.addr)
+    h += "\n\n== Adresssuche ==\n" +
+      "  Suchtext: " + (cfg.addrQ ? "„" + cfg.addrQ + "“" : "(leer)") + "\n" +
+      "  Aktive Startadresse: " + (cfg.pos && cfg.pos.label ?
+        "„" + cfg.pos.label + "“" + (cfg.pos.lat != null && cfg.pos.lon != null ?
+          " (" + cfg.pos.lat + ", " + cfg.pos.lon + ")" : "") : "keine (GPS)") +
+      (cfg.addrSug ? "\n  Offene Vorschläge: " + cfg.addrSug : "");
+  if (cfg.stopS)
+    h += "\n\n== Stationssuche ==\n" +
+      "  Suchtext: " + (cfg.stopQ ? "„" + cfg.stopQ + "“" : "(leer)") +
+      (cfg.stopSug ? "\n  Offene Vorschläge: " + cfg.stopSug : "");
+  if (cfg.rtabIdx && cfg.rtabIdx.length) {
+    h += "\n\n== Route-Reiter ==";
+    cfg.rtabIdx.forEach(i => { h += "\n" + supportRouteTabText(i); });
+  }
+  if (cfg.stabIdx && cfg.stabIdx.length) {
+    h += "\n\n== Stations-Reiter ==";
+    cfg.stabIdx.forEach(i => { h += "\n" + supportStopTabText(i); });
+  }
+  if (cfg.mtabIdx && cfg.mtabIdx.length) {   // v1.4.15: MM-Reiter wie die anderen Reiter-Arten
+    h += "\n\n== MM-Reiter (Micromobility) ==";
+    cfg.mtabIdx.forEach(i => { h += "\n" + supportMMTabText(i); });
+  }
+  if (cfg.addrFav) h += "\n\n== " + supportAddrFavText();
+  if (cfg.stopFav) h += "\n\n== " + supportStopFavText();
+  return h;
+}
+// App-Version aus der Android-Brücke, falls vorhanden (leerer String im Browser)
+function supportAppVer() {
+  try {
+    if (window.KvgNative && typeof window.KvgNative.appVersion === "function")
+      return String(window.KvgNative.appVersion() || "");
+  } catch (e) {}
+  return "";
+}
+function openSupportDlg() {
+  const old = document.getElementById("supportDlg");
+  if (old) { old.remove(); return; }
+  saveActiveTab();     // aktuellen Stations-Reiter (Bus/Fahrt) in sein Objekt sichern
+  saveActiveRouteTab();   // gewählte Verbindungen des aktiven Route-Reiters sichern
+  const wrap = document.createElement("div");
+  wrap.className = "dlgwrap";
+  wrap.id = "supportDlg";
+  const rtRows = routeTabs.map((rt, i) =>
+    '<label class="supsub"><input type="checkbox" data-suprt="' + i + '" checked> ' +
+    (i + 1) + ". „" + escapeHtml(defTabName("r", rt)) + "“</label>").join("");
+  const stRows = tabs.map((t, i) =>
+    '<label class="supsub"><input type="checkbox" data-supst="' + i + '" checked> ' +
+    (i + 1) + ". „" + escapeHtml(defTabName("s", t)) + "“</label>").join("");
+  const mtRows = mmTabs.map((mt, i) =>   // v1.4.15: MM-Reiter analog zu Route- und Stations-Reitern
+    '<label class="supsub"><input type="checkbox" data-supmm="' + i + '" checked> ' +
+    (i + 1) + ". „" + escapeHtml((mt && mt.name != null && mt.name) ? mt.name : "Leihstation") + "“</label>").join("");
+  wrap.innerHTML = '<div class="dlg">' +
+    '<div class="dtitle">🐞 Support / Bugreport</div>' +
+    '<div class="supwarn">⚠ Deine Daten verlassen das Gerät!</div>' +
+    '<div class="dim supnote">Mit „📧 E-Mail öffnen“ übernimmst du die unten ausgewählten Inhalte ' +
+    'dieser App – inklusive Fahrplänen und Zeiten, Suchtexten und Favoriten – als Text in eine ' +
+    'E-Mail an support@pixcaelium.de. Das ist ein spürbarer datenschutzrechtlicher Eingriff: ' +
+    'Wähle bewusst aus, was mitgesendet wird, und lass weg, was privat bleiben soll. Die E-Mail ' +
+    'öffnet sich ungesendet in deinem E-Mail-Programm – dort kannst du vor dem Absenden noch ' +
+    'jede Zeile ansehen, kürzen oder löschen.</div>' +
+    '<label class="supchk supconfirm"><input type="checkbox" id="supConfirm"> ' +
+    'Ich habe den Hinweis gelesen und bestätige: Die ausgewählten Daten dürfen in die E-Mail ' +
+    'übernommen werden.</label>' +
+    '<label class="dlabel" for="supProblem">Was ist das Problem?</label>' +
+    '<textarea class="stata" id="supProblem" style="height:84px" ' +
+    'placeholder="Kurz beschreiben: Was tust du, was passiert, was sollte stattdessen passieren?"></textarea>' +
+    '<label class="dlabel">Mitgesendete Inhalte</label>' +
+    '<label class="supchk"><input type="checkbox" data-sup="all" checked> <b>Alle</b> (alles unten)</label>' +
+    '<label class="supchk"><input type="checkbox" data-supgroup="addr"> Inhalt der Adresssuche</label>' +
+    '<label class="supchk"><input type="checkbox" data-supgroup="stopS"> Inhalt der Stationssuche</label>' +
+    '<label class="supchk"><input type="checkbox" data-supgroup="rtab"> Inhalt der Route-Reiter' +
+    ' <span class="dim">(alle zurzeit offenen Route-Reiter werden vorausgewählt mitgeschickt, Haken je Reiter entfernbar)</span></label>' +
+    (rtRows ? '<div class="supsubs">' + rtRows + '</div>' :
+      '<div class="dim supnone">(gerade kein Route-Reiter geöffnet)</div>') +
+    '<label class="supchk"><input type="checkbox" data-supgroup="stab"> Inhalt der Stations-Reiter' +
+    ' <span class="dim">(alle zurzeit offenen Stations-Reiter werden vorausgewählt mitgeschickt, Haken je Reiter entfernbar)</span></label>' +
+    (stRows ? '<div class="supsubs">' + stRows + '</div>' :
+      '<div class="dim supnone">(gerade kein Stations-Reiter geöffnet)</div>') +
+    '<label class="supchk"><input type="checkbox" data-supgroup="mtab"> Inhalt der MM-Reiter (Micromobility)' +
+    ' <span class="dim">(alle zurzeit offenen MM-Reiter werden vorausgewählt mitgeschickt, Haken je Reiter entfernbar)</span></label>' +
+    (mtRows ? '<div class="supsubs">' + mtRows + '</div>' :
+      '<div class="dim supnone">(gerade kein MM-Reiter geöffnet)</div>') +
+    '<label class="supchk"><input type="checkbox" data-supgroup="afav"> Adress-Favoriten</label>' +
+    '<label class="supchk"><input type="checkbox" data-supgroup="sfav"> Stations-Favoriten</label>' +
+    '<div class="dim supnote">Betreff der E-Mail: „Bugreport CitySurfer v' + escapeHtml(pageVersion() || "?") +
+    '“. Ohne Auswahl wird nur die Versionszeile und deine Beschreibung gesendet.</div>' +
+    '<div class="dbtns"><button class="acancel">Abbrechen</button>' +
+    '<button class="aok" id="supGo" disabled>📧 E-Mail öffnen</button></div>' +
+    '</div>';
+  const goBtn = wrap.querySelector("#supGo");
+  const allChk = wrap.querySelector('[data-sup="all"]');
+  const syncAll = () => {
+    const ins = [...wrap.querySelectorAll('[data-supgroup], [data-suprt], [data-supst], [data-supmm]')];
+    allChk.checked = ins.length > 0 && ins.every(x => x.checked);
+  };
+  wrap.addEventListener("change", e => {
+    const t = e.target;
+    if (t.id === "supConfirm") { goBtn.disabled = !t.checked; return; }
+    if (t === allChk) {
+      wrap.querySelectorAll('[data-supgroup], [data-suprt], [data-supst], [data-supmm]').forEach(x => x.checked = allChk.checked);
+      return;
+    }
+    if (t.getAttribute("data-supgroup") === "rtab")
+      wrap.querySelectorAll("[data-suprt]").forEach(x => x.checked = t.checked);
+    if (t.getAttribute("data-supgroup") === "stab")
+      wrap.querySelectorAll("[data-supst]").forEach(x => x.checked = t.checked);
+    if (t.getAttribute("data-supgroup") === "mtab")   // v1.4.15: MM-Reiter-Gruppe
+      wrap.querySelectorAll("[data-supmm]").forEach(x => x.checked = t.checked);
+    syncAll();
+  });
+  wrap.addEventListener("click", e => {
+    if (e.target === wrap || e.target.closest(".acancel")) { wrap.remove(); return; }
+    if (!e.target.closest("#supGo")) return;
+    const grp = k => {
+      const el = wrap.querySelector('[data-supgroup="' + k + '"]');
+      return !!(el && el.checked);
+    };
+    const rtIdx = [...wrap.querySelectorAll("[data-suprt]")].filter(x => x.checked)
+      .map(x => Number(x.getAttribute("data-suprt")));
+    const stIdx = [...wrap.querySelectorAll("[data-supst]")].filter(x => x.checked)
+      .map(x => Number(x.getAttribute("data-supst")));
+    const mmIdx = [...wrap.querySelectorAll("[data-supmm]")].filter(x => x.checked)
+      .map(x => Number(x.getAttribute("data-supmm")));
+    // Offene Vorschlagslisten der Suchfelder als Klartext (max. 20 Einträge)
+    const sugTxt = el => (!el || el.hidden) ? "" :
+      [...el.querySelectorAll("div, button, li")]
+        .map(x => (x.textContent || "").trim().replace(/\s+/g, " "))
+        .filter(Boolean).slice(0, 20).join(" | ");
+    const av = supportAppVer();
+    const cfg = {
+      stamp: new Date().toLocaleString("de-DE"),
+      ver: pageVersion() || "?",
+      appVer: av ? "App " + av : "",
+      gps: gpsState === "on" ? "an" : gpsState === "searching" ? "wird gesucht" : "aus",
+      problem: document.getElementById("supProblem").value.trim(),
+      addr: grp("addr"),
+      addrQ: addrSearch.value.trim(),
+      pos: addrPos,
+      addrSug: sugTxt(document.getElementById("addrSug")),
+      stopS: grp("stopS"),
+      stopQ: search.value.trim(),
+      stopSug: sugTxt(sugBox),
+      rtabIdx: rtIdx,
+      stabIdx: stIdx,
+      mtabIdx: mmIdx,
+      addrFav: grp("afav"),
+      stopFav: grp("sfav")
+    };
+    const body = supportStateText(cfg);
+    const mail = "mailto:support@pixcaelium.de?subject=" +
+      encodeURIComponent("Bugreport CitySurfer v" + (cfg.ver || "?")) +
+      "&body=" + encodeURIComponent(body);
+    const a = document.createElement("a");
+    a.href = mail;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    wrap.remove();
+    setLocNote("Support-E-Mail vorbereitet – bitte im E-Mail-Programm prüfen und absenden.");
+  });
+  document.body.appendChild(wrap);
+}
+(function initSupportSec() {
+  const btn = document.getElementById("supportBtn");
+  if (btn) btn.addEventListener("click", openSupportDlg);
+})();
+
+
+// Panels-Klicks (↻ und Buslinien)
+stationPanel.addEventListener("click", e => {
+  if (e.target.closest(".ricon")) return;   // Route-Icon: nur Routing-Link oeffnen
+  const dmf = e.target.closest("[data-depmode]");   // v1.6.60: Verkehrsmittel-Filter
+  if (dmf) { cycleDepFilter(); return; }
+  // v1.6.48 + v1.6.67: EIN 🐿️ je Station in der Kopfzeile des
+  // Stationsreiters (der Knopf saß von v1.6.62 bis v1.6.66 im
+  // Einzelfahrtverlauf, Timo holte ihn zurück). Der Dialog bietet die
+  // Auswahl der hier gelisteten Abfahrten; der Datum-/Uhrzeit-Anker des
+  // Reiters (falls gesetzt) wandert mit und erscheint im Dialog.
+  const pkst = e.target.closest("[data-pkgstation]");
+  if (pkst) {
+    const sn = pkst.dataset.pkgstation;
+    // Verbindungsauswahl = genau die hier gelisteten Abfahrtszeilen, zeitlich
+    // geordnet (Panel-Reihenfolge), mit Linie, Richtung und Abfahrtszeit.
+    const seen = new Set(), deps = [];
+    stationPanel.querySelectorAll(".blwrap").forEach(rw => {
+      const ln = rw.querySelector(".dl"), mq = rw.querySelector(".mqi"), bt = rw.querySelector(".btime");
+      if (!ln || !bt) return;
+      const time = String(bt.textContent || "").slice(0, 5);
+      if (!/^\d{1,2}:\d{2}$/.test(time)) return;
+      const line = String(ln.textContent || "").trim(), dir = mq ? String(mq.textContent || "").trim() : "";
+      const key = line + "|" + dir + "|" + time;
+      if (seen.has(key)) return;
+      seen.add(key);
+      deps.push({ line, dir, time });
+    });
+    if (!deps.length) { setLocNote("🐿️ Keine Verbindungen in der Abfahrtsliste: bitte zuerst die Abfahrten laden."); return; }
+    const av = viewOf(sn);   // v1.6.67: Anker des Reiters (Datum/Uhrzeit) mit in den Dialog
+    openPackDlg({ sn, deps, atD: (av && av.atD) || "", atHm: (av && av.atHm) || "" });
+    return;
+  }
+  const star = e.target.closest("[data-star]");
+  if (star) { toggleFavSn(star.dataset.star); renderPanels(); return; }
+  const later = e.target.closest("[data-later]");
+  if (later) { laterDeps(later.dataset.later); return; }
+  const earlier = e.target.closest("[data-earlier]");
+
+  if (earlier) { earlierDeps(earlier.dataset.earlier); return; }
+  const dg = e.target.closest("[data-depgps]");
+  if (dg) { depGpsToggle(); return; }
+  const atnow = e.target.closest("[data-atnow]");   // v1.6.36/37/65: Jetzt-Schalter
+  if (atnow) {
+    const nav = viewOf(atnow.dataset.atnow);
+    if (nav && (nav.atHm || nav.atD)) { setDepAt(atnow.dataset.atnow, "", ""); return; }   // Anker weg: Felder aus, ab jetzt
+    const n = new Date();   // v1.6.65: „Jetzt“ abgewählt: Felder erscheinen auf heute und die laufende Uhrzeit
+    const ds = n.getFullYear() + "-" + String(n.getMonth() + 1).padStart(2, "0") + "-" + String(n.getDate()).padStart(2, "0");
+    const hm = String(n.getHours()).padStart(2, "0") + ":" + String(n.getMinutes()).padStart(2, "0");
+    setDepAt(atnow.dataset.atnow, hm, ds);
+    return;
+  }
+  const atcat = e.target.closest("[data-atcat]");   // v1.6.40: Fahrplan-Katalog des Reiters
+  if (atcat) {
+    const cv = viewOf(atcat.dataset.atcat);
+    if (cv) { cv.atCat = atcat.dataset.atcatv; if (cv.atHm || cv.atD) fetchAtDeps(atcat.dataset.atcat); renderPanels(); }
+    return;
+  }
+  const ref = e.target.closest("[data-ref]");
+  if (ref) {   // ↻ sitzt jetzt in der Kopfzeile
+    if (refetchGateOk("ref:" + ref.dataset.ref)) {
+      refetchStop(ref.dataset.ref, true);
+      const av = viewOf(ref.dataset.ref);
+      if (av && (av.atHm || av.atD)) fetchAtDeps(ref.dataset.ref);   // v1.6.36/37: verankerte Liste mit auffrischen
+    }
+    else setLocNote("↻ zuletzt vor wenigen Sekunden gedrückt – frühestens in 5 Sekunden wieder.");
+    return;
+  }
+  const ssec = e.target.closest("[data-ssec]");
+  if (ssec) {
+    if (e.target.closest("input.depat") || e.target.closest("input.depdt") || e.target.closest(".atnow") || e.target.closest(".atline") || e.target.closest("[data-pkgstation]")) return;   // v1.6.36/37: Auswahl klappt nichts zu; v1.6.48 + v1.6.67: 🐿️ je Station ebenso
+    stationPanelOpen = !stationPanelOpen;   // zugeklappt = eingefroren
+    renderStationPanel();
+    return;
+  }
+  const bl = e.target.closest("[data-buslink]");
+  if (bl) {
+    const [lSn, lId] = bl.dataset.buslink.split("~");
+    selectBus(lSn, lId);        // Stationsansicht
+    selectTrip(lSn, lId);       // Fahrtverlauf (beide Blöcke aufgetaut)
+    return;
+  }
+  const bus = e.target.closest("[data-bus]");
+  if (bus) {
+    const [sn, tripId] = bus.dataset.bus.split("~");
+    selectBus(sn, tripId);
+    selectTrip(sn, tripId);   // v1.6.75 (Timo): Klick UEBERALL auf der Abfahrtszeile (auch auf die gelben Minuten) oeffnet den ganzen Reiter inkl. Einzelfahrtverlauf
+  }
+});
+stationPanel.addEventListener("change", e => {   // v1.6.36/37: Datum-/Zeit-Auswahl der Abfahrten
+  const dt = e.target.closest("input.depdt");
+  if (dt) { const v = viewOf(dt.dataset.ad); setDepAt(dt.dataset.ad, v ? v.atHm : "", dt.value); return; }
+  const inp = e.target.closest("input.depat");
+  if (inp) { const v = viewOf(inp.dataset.at); setDepAt(inp.dataset.at, inp.value, v ? v.atD : ""); }
+});
+busPanel.addEventListener("click", e => {
+  const btx = e.target.closest("[data-btx]");
+  if (btx) { closeTripTab(Number(btx.dataset.btx)); return; }
+  const bt = e.target.closest("[data-bt]");
+  if (bt) { activateTripTab(Number(bt.dataset.bt)); return; }
+  const star = e.target.closest("[data-star]");
+  if (star) { toggleFavSn(star.dataset.star); renderPanels(); return; }
+  const sec = e.target.closest("[data-sec]");
+  if (sec) {
+    // Blöcke Stationsansicht <-> Fahrtverlauf unabhängig auf-/zuklappen:
+    // zugeklappt = eingefroren (keine Aktualisierung)
+    if (currentBus) {
+      if (sec.dataset.sec === "station") currentBus.stationOpen = !currentBus.stationOpen;
+      else currentBus.tripOpen = !currentBus.tripOpen;
+      renderBusPanel();
+    }
+    return;
+  }
+  const bla = e.target.closest("[data-linalarm]");
+  if (bla) {
+    // Glocke im Linienkopf: Fahrtverlauf nötigenfalls nachladen, dann Wecker-Dialog
+    const tid = bla.dataset.linalarm;
+    if (currentTrip && currentTrip.tripId === tid) openAlarmDialog(tid);
+    else {
+      setLocNote("Fahrtverlauf wird geladen, Wecker-Dialog öffnet danach …");
+      selectTrip(currentBus.sn, tid).then(() => {
+        if (currentTrip && currentTrip.tripId === tid) openAlarmDialog(tid);
+        else setLocNote("Fahrtverlauf gerade nicht verfügbar – Wecker-Dialog nicht geöffnet.");
+      });
+    }
+    return;
+  }
+  const so = e.target.closest("[data-stopopen]");
+  if (so) { openTab(so.dataset.stopopen); return; }   // Stationsname -> neuer Reiter
+  const srq = e.target.closest("[data-stoprt]");
+  if (srq) { rtStopOpenTap(srq.dataset.stoprt, srq.dataset.stoplat, srq.dataset.stoplon); return; }   // v1.6.23: Fern-Station zuzuordnen
+  // v1.6.67: Der 🐿️-Knopf des Einzelfahrtverlaufs (v1.6.62/v1.6.63,
+  // data-pkgtrip) ist ENTFERNT - der Knopf sitzt wieder in der Kopfzeile des
+  // Stationsreiters (data-pkgstation, Handler im stationPanel-Listener).
+  const al = e.target.closest("[data-alarmtrip]");
+  if (al) {
+    openAlarmDialog(al.dataset.alarmtrip);   // Glocke im Fahrtverlauf: Dialog mit Stationsauswahl
+    return;
+  }
+  const tbk = e.target.closest(".thead [data-rtbike]");
+  if (tbk && currentTrip) {
+    // 🚲? im Fahrtverlauf-Kopf: dieselbe Stations-Undo-Logik wie beim Wecker –
+    // tstops vs. Haltestellen-/DB-Koordinaten, nur verortbare Halte landen im Dialog
+    const tsts = (currentTrip.stops || []).map(x => {
+      const st = stops.find(s2 => s2.shortName === x.shortName) || dbStopOf(x.shortName);
+      return st ? { name: st.name, lat: st.lat, lon: st.lon,
+        time: (x.actualTime || x.time || x.plannedTime || "") || null } : null;
+    }).filter(Boolean);
+    if (!tsts.length) { setLocNote("Fahrtverlauf ohne verortbare Haltestellen – erst laden, dann 🚲? nutzen."); return; }
+    const p = livePos();
+    let best = null;
+    for (const s of tsts) {
+      const dm = dist(p, s);
+      if (!best || dm < best.dm) best = { s: s, dm: dm };
+    }
+    if (!best) best = { s: tsts[0], dm: 0 };
+    openBikeDlg("h", { anchor: null, ents: tsts, dest: null,
+      title: "🚲? Micromobility Routing: Umstieg aufs Leihfahrrad (Linie " + (currentTrip.route || "?") + " → " + (currentTrip.direction || "") + ")" });
+    return;
+  }
+  const tripref = e.target.closest("[data-tripref]");
+  if (tripref) {
+    if (refetchGateOk("triprt:" + tripref.dataset.tripref)) selectTrip(currentBus.sn, tripref.dataset.tripref, true);
+    else setLocNote("↻ zuletzt vor wenigen Sekunden gedrückt – frühestens in 5 Sekunden wieder.");
+    return;
+  }
+  const tripexp = e.target.closest("[data-tripexp]");
+  if (tripexp && currentTrip) {
+    currentTrip.expand = !currentTrip.expand;   // ganzer Lauf <-> ab Einstiegshaltestelle
+    if (currentTrip.expand) kvgFillPlanned();   // ganze Strecke: geplante Abfahrten überall eintragen
+    renderBusPanel();
+    return;
+  }
+  const ref = e.target.closest("[data-ref]");
+  if (ref) {
+    if (refetchGateOk("ref:" + ref.dataset.ref)) refetchStop(ref.dataset.ref, true);
+    else setLocNote("↻ zuletzt vor wenigen Sekunden gedrückt – frühestens in 5 Sekunden wieder.");
+  }
+});
+
+// ---------- Haltestellenfavoriten (Liste, wie bei den Adressen) ----------
+const stopFavBtn = document.getElementById("stopFavBtn");
+const stopFavPanel = document.getElementById("stopFavPanel");
+
+// ---------- Immer nur EINE der beiden Listen (Adressen / Haltestellen) offen ----------
+// Adressvorschläge, Adressfavoriten, Haltestellenliste und Haltestellenfavoriten
+// schließen sich gegenseitig: Öffnet man eine Liste, klappt automatisch jede
+// andere ein. Der hidden-Zugriff läuft dafür über einen Setter auf dem Element –
+// alle bestehenden Stellen im Code (Öffnen, Schließen, Toggle) bleiben unverändert.
+function exclList(el, others) {
+  let v = el.hidden;
+  Object.defineProperty(el, "hidden", {
+    get() { return v; },
+    set(x) {
+      v = !!x;
+      if (!v) for (const o of others) { if (o && !o.hidden) o.hidden = true; }
+      if (v) el.setAttribute("hidden", ""); else el.removeAttribute("hidden");
+    },
+    configurable: true
+  });
+}
+exclList(addrSug, [addrFavPanel, sugBox, stopFavPanel]);
+exclList(addrFavPanel, [addrSug, sugBox, stopFavPanel]);
+exclList(sugBox, [addrSug, addrFavPanel, stopFavPanel]);
+exclList(stopFavPanel, [addrSug, addrFavPanel, sugBox]);
+const stopFavCount = document.getElementById("stopFavCount");
+function renderStopFavs() {
+  if (stopFavCount) stopFavCount.textContent = favs.length;
+  if (stopFavPanel.hidden) return;
+  const origin = sortGpsOrigin("stopFav");   // hinterlegter GPS-Standort oder aktuelle Position
+  let inner = '<div class="afshead">' +
+    '<button class="chip afbtn" id="stopFavGps" title="GPS-Standort für diese Liste übernehmen und Haltestellenfavoriten nach Abstand sortieren">📍 GPS</button>' +
+    (sortGps.stopFav
+      ? '<button class="afbtn" id="stopFavGpsClr" title="Gespeicherten GPS-Standort löschen – sortiert wieder nach aktueller Position">✕ GPS</button>'
+      : '') +
+    '<span class="dim">' + (sortGps.stopFav
+      ? 'Sortierung: gespeicherter GPS-Standort (±' + sortGps.stopFav.acc + ' m)'
+      : 'Sortierung: aktuelle Position') + '</span></div>';
+  if (!favs.length) {
+    inner += '<div class="afsrow"><span class="afsname dim">Noch keine Haltestellenfavoriten. ' +
+      "★ an einer Haltestelle antippen, um sie hier zu sichern.</span></div>";
+  }
+  const sns = favs.slice();
+  if (origin) sns.sort((a, b) => {   // nächstgelegene Haltestelle zuerst
+    const sa = stops.find(x => x.shortName === a) || (isRS(a) ? remoteStops.get(a) : null),
+          sb = stops.find(x => x.shortName === b) || (isRS(b) ? remoteStops.get(b) : null);   // v1.6.68: Fern-Favoriten stehen mit im Abstandssort
+    return (sa ? dist(origin, sa) : 1e12) - (sb ? dist(origin, sb) : 1e12);
+  });
+  sns.forEach(sn => {
+    const s = stops.find(x => x.shortName === sn) || (isRS(sn) ? (remoteStops.get(sn) || null) : null);   // v1.6.68: Fern-Favoriten mit Namen, Karte und Route-Icon
+    const nn = nahshNameForStop(sn);
+    inner += '<div class="afsrow" data-sfi="' + escapeHtml(sn) + '" title="Haltestelle öffnen">' +
+      '<span class="afsname">🚏 ' + escapeHtml(s ? s.name : sn) +
+        (s && origin ? ' <small class="dim">' + formatDist(dist(origin, s)) + '</small>' : '') +
+        (nn ? '<br><small class="dim">NAH.SH: ' + escapeHtml(nn) + "</small>" : "") + "</span>" +
+      (s ? routeIconHTML(s, "Diese Haltestelle an eine externe Karten-App übergeben (z. B. Google Maps)") : "") +
+      '<button class="afbtn" data-fh="stop:' + escapeHtml(sn) + '" title="Finde nach Hause: Hinweise einstellen' +
+        (fhStopCfg[sn] && fhStopCfg[sn].on ? ' (aktiv)' : '') + '">' +
+        (fhStopCfg[sn] && fhStopCfg[sn].on ? "🕊️" : "⌂") + "</button>" +
+      '<button class="afbtn" data-sfdel="' + escapeHtml(sn) + '" title="Aus Favoriten entfernen">✗</button></div>';
+  });
+  stopFavPanel.innerHTML = inner;
+  // NAH.SH-Namen der Favoriten einmalig im Hintergrund nachziehen (LocMatch mit
+  // ≤ 150-m-Abgleich, danach 30 Tage im Cache) – die Zeile erscheint dann sofort
+  const miss = favs.filter(sn => !isDB(sn) && !nahshLocCache[sn]);
+  if (miss.length && Date.now() - (renderStopFavs._abg || 0) > 30000) {
+    renderStopFavs._abg = Date.now();
+    miss.forEach(sn => {
+      const stop = stops.find(s => s.shortName === sn);
+      if (stop) nahshLocFor(stop).then(() => { if (!stopFavPanel.hidden) renderStopFavs(); }).catch(() => {});
+    });
+  }
+}
+stopFavBtn.addEventListener("click", e => {
+  e.stopPropagation();
+  stopFavPanel.hidden = !stopFavPanel.hidden;
+  if (!stopFavPanel.hidden) addrFavPanel.hidden = true;   // beide Panels teilen sich denselben Ort
+  renderStopFavs();
+});
+document.addEventListener("click", e => {
+  if (!stopFavPanel.hidden && !e.target.closest("#stopFavPanel") && !e.target.closest("#stopFavBtn"))
+    stopFavPanel.hidden = true;
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && !stopFavPanel.hidden) stopFavPanel.hidden = true;
+});
+stopFavPanel.addEventListener("click", e => {
+  e.stopPropagation();
+  if (e.target.closest(".ricon")) return;   // Route-Icon: nur Routing-Link oeffnen
+  if (e.target.closest("#stopFavGps")) { gpsFollowOn("stopFav", myPos); gpsTakeOverFor("stopFav"); return; }   // v1.6.77: gruen laeuft laufend nach, solange die Liste offen ist
+  if (e.target.closest("#stopFavGpsClr")) {
+    sortGps.stopFav = null;
+    saveSortGps();
+    renderStopFavs();
+    setLocNote("GPS-Standort der Haltestellenfavoriten gelöscht – sortiert wieder nach aktueller Position.");
+    return;
+  }
+  const fhb = e.target.closest("[data-fh]");
+  if (fhb) {
+    const p = fhb.dataset.fh.split(":");
+    openFhDlg(p[0], p[1]);
+    return;
+  }
+  const del = e.target.closest("[data-sfdel]");
+  if (del) {
+    const sn = del.dataset.sfdel;
+    const s = stops.find(x => x.shortName === sn);
+    if (confirm("Haltestelle „" + (s ? s.name : sn) + "“ aus den Favoriten entfernen?")) {
+      favs = favs.filter(f => f !== sn);
+      try { localStorage.setItem("kvg-favs", JSON.stringify(favs)); } catch (err) {}
+      document.querySelectorAll("[data-star]").forEach(b =>
+        b.classList.toggle("off", !favs.includes(b.dataset.star)));
+      renderStopFavs();
+    }
+    return;
+  }
+  const row = e.target.closest("[data-sfi]");
+  if (row) { selectStop(row.dataset.sfi); stopFavPanel.hidden = true; openStopListAfterFav(); }
+});
+
+function toggleFavSn(sn) {
+  if (favs.includes(sn)) favs = favs.filter(f => f !== sn);
+  else favs.unshift(sn);   // beliebig viele Stationsfavoriten (frueher max. 8)
+  localStorage.setItem("kvg-favs", JSON.stringify(favs));
+  renderStopFavs();
+  // alle Sterne dieser Station überall aktualisieren
+  document.querySelectorAll("[data-star]").forEach(b => {
+    b.classList.toggle("off", !favs.includes(b.dataset.star));
+  });
+}
+function starHTML(sn) {
+  return '<button class="star' + (favs.includes(sn) ? "" : " off") +
+    '" data-star="' + escapeHtml(sn) + '" title="Favorit">★</button>';
+}
+
+// ---------- Wecker-Indikator (oben neben den Aktivitäts-Indikatoren) ----------
+// Zeigt alle gestellten Wecker mit Bedingung, Läut-Zeit und Restzeit; ein Klick
+// auf einen Eintrag wechselt in den Reiter des Weckers. Ohne Wecker unsichtbar.
+const alarmInd = document.getElementById("alarmInd");
+const alarmList = document.getElementById("alarmList");
+const fhInd = document.getElementById("fhInd");
+const fhList = document.getElementById("fhList");
+function alarmRingEpoch(a) {
+  if (a.leadMin == null) return null;
+  const trip = tripById(a.tripId);
+  let h = NaN, m = NaN;
+  if (!trip) {   // Route-Wecker: Zeit direkt aus der gewaehlten Route
+    const depMin = routeAlarmDepMin(a);
+    if (depMin == null) return null;
+    h = Math.floor(depMin / 60); m = depMin % 60;
+  } else {
+    const s = (trip.stops || []).find(x => x.shortName === a.sn);
+    if (!s) return null;
+    const key = s.key || (a.sn + "|" + trip.tripId);
+    const dl = (trip.delay || {})[key] || {};
+    const t = dl.plannedTime || dl.actualTime || s.time || s.plannedTime || "";
+    const parts = t.split(":").map(Number);
+    h = parts[0]; m = parts[1];
+  }
+  if (!isFinite(h) || !isFinite(m)) return null;
+  const now = new Date();
+  let depMs = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m).getTime();
+  if (depMs < Date.now() - 60000) depMs += 86400000;   // nachts: nächster Tag
+  return depMs - a.leadMin * 60000;
+}
+// v1.6.35: Eigene Android-Nachricht der Eichhoernchen-Alarme (neben 🦉 gesamt
+// und 🕊️ fh-scan): eine Karte je Status, mit jedem Pruef-Update aktualisiert
+// (still, Popup gibt es nur beim Ausloesen selbst). Ohne Alarme null -> Karte weg.
+function packNativeEntry() {
+  // v1.6.44 (Timo-Wunsch 27.11.2026): Der 🐿️-Platz im Android-Benachrichtigungs-
+  // zentrum führt nur Alarme mit Haken „In Android benachrichtigen“; ohne
+  // Treffer verschwindet die Nachricht, die Alarme laufen weiter.
+  if (!artOn("pkg", "andr")) return null;   // v1.6.50: Android-Freigabe der Art aus = keine 🐿️-Nachricht in Android
+  const shown = packAlarms.filter(a => a.msgAnd !== false);
+  if (!shown.length) return null;
+  const now = Date.now();
+  // v1.6.61 (Timo-Wunsch 27.11.2026, Screenshot): Je Alarm bleiben die drei
+  // Zeilen (Verbindung, Status, Meldung) kompakt beieinander, zwischen den
+  // Alarmen steht eine LEERZEILE als Abstand - die Android-Nachricht ist
+  // scrollbar und bricht den Text um, so bleibt jeder Eintrag lesbar.
+  const blocks = [];
+  for (const a of shown) {
+    const occ = packNextOcc(a);
+    const bl = [];
+    bl.push(a.line + " -> " + (a.dir || "?") + " · " +
+      ((a.on || []).map((b, i) => b ? PACK_DAYS[i] : null).filter(Boolean).join(", ") || "kein Tag") +
+      (a.paused ? " · ⏸ pausiert" : "") +
+      (occ ? " · nächste " + PACK_DAYS[occ.wd] + " " + occ.t + " Uhr" : ""));
+    // v1.6.49 (Timo-Wunsch 27.11.2026): Die Status-Zeile des 🐿️-Fensters steht
+    // jetzt auch in der Android-Nachricht (Fährt/ab Station/pünktlich/von
+    // Bahn-/Bussteig mit ✓/✗) plus Prüfalter in Minuten.
+    bl.push(pkgStatTxt(a, now));
+    // ... und der erklärende Text (letzte Meldung) bzw. alles planmäßig.
+    const msg = a.lastMsg && a.lastMsgTs && now - a.lastMsgTs < 36 * 3600000 ? a.lastMsg : "";
+    bl.push(msg || (a.statusTs ? "alles planmäßig" : "noch nicht geprüft"));
+    blocks.push(bl.join("\n"));
+  }
+  const ringN = shown.filter(a => ringing.has(a.id)).length;
+  return {
+    key: "eichhoernchen",
+    title: "🐿️ " + shown.length + (shown.length === 1 ? " Eichhörnchen-Alarm" : " Eichhörnchen-Alarme") +
+      (ringN ? " · läutet!" : ""),
+    text: blocks.join("\n\n"),
+    // v1.6.49: Tippen auf die Nachricht oeffnet das 🐿️-Nachrichtenfenster in
+    // der App (auch wenn es zugemacht war) - einzelne Zeilen einer Android-
+    // Nachricht sind nicht klickbar, das Fenster selbst ist es dafuer ueberall.
+    tab: "eichhoernchen",
+    // v1.6.49: "Aktualisieren"-Knopf je Alarm (max. 3, wie die Wecker-Aktionen):
+    // prueft genau diesen Alarm sofort live; kvgAlarmAction mode "pkgr".
+    actions: shown.slice(0, 3).map(a =>
+      ({ akey: a.id, mode: "pkgr", label: "Aktualisieren: " + a.line }))
+  };
+}
+function renderAlarmInd() {
+  // Einträge einmal berechnen: für die Weckerliste und für die Android-
+  // Benachrichtigungen (eine je Wecker, mit Sprung zum passenden Reiter)
+  const entries = [];
+  for (const [aKey, a] of alarms) {
+    const isRing = ringing.has(aKey);
+    let cond = a.leadMin != null
+      ? a.leadMin + " min vor Abfahrt"
+      : (a.dist >= 1000 ? a.dist / 1000 + " km" : a.dist + " m") + " Entfernung";
+    if (isRing) cond = "läutet jetzt";
+    else if (a.paused) cond += " (aus)";
+    else if (a.dist && gpsState !== "on") cond += " · ⚠ ohne aktives GPS (◎ oben) misst kein Abstand mit";
+    const ep = alarmRingEpoch(a);
+    let when = "";
+    if (ep != null && !isRing && !a.paused) {
+      const d = new Date(ep);
+      const mins = Math.round((ep - Date.now()) / 60000);
+      const hh = String(d.getHours()).padStart(2, "0"), mm = String(d.getMinutes()).padStart(2, "0");
+      when = " · klingelt " + hh + ":" + mm + " (in " + (mins > 0 ? mins + " min" : "jetzt") + ")";
+    }
+    entries.push({ aKey: aKey, a: a, cond: cond, when: when, ring: isRing });
+  }
+  // Läutende Wecker (ausgelöst, evtl. nativ im Hintergrund) zusätzlich anzeigen:
+  // dort beendet 🔕 das Läuten, ohne den Reiter wechseln zu müssen
+  for (const [aKey, r] of ringing) {
+    if (alarms.has(aKey)) continue;
+    entries.push({ aKey: aKey, a: { name: r.name || "Wecker", tabSn: "" },
+      cond: "läutet jetzt", when: "", ring: true });
+  }
+  // In der App: EINE Sammel-Benachrichtigung je Wecker-Typ (🦉 gesamt, 🐿️ je
+  // Status), laufend aktualisiert (auch leer: dann verschwindet sie). Tap oeffnet
+  // den Reiter des naechsten Weckers. v1.6.35: Die Eichhoernchen-Alarme bekommen
+  // ihre EIGENE Android-Nachricht (neben 🦉 wecker-gesamt und 🕊️ fh-scan), die
+  // mit jedem Pruef-Update aktualisiert wird; syncAlarms erwartet ALLE aktiven
+  // Nachrichten in EINEM Array (fehlende keys werden geloescht).
+  if (window.KvgNative) {
+    const arr = [];
+    // v1.6.44 (Timo-Wunsch 27.11.2026): Der 🦉-Platz im Android-Benachrichtigungs-
+    // zentrum („wecker-gesamt“) führt nur Wecker mit Haken „In Android
+    // benachrichtigen“; ohne Treffer verschwindet die Nachricht, die Wecker
+    // laufen weiter. Nativ läutende Wecker ohne Alarm-Objekt (Seite neu geladen)
+    // stehen immer drin, sie klingeln gerade.
+    const naEntries = artOn("clk", "andr") ? entries.filter(en => en.ring || en.a.msgAnd !== false) : [];
+    if (naEntries.length) {
+      const sorted = naEntries.slice().sort((a, b) => {
+        const ea = a.ring ? 0 : (alarmRingEpoch(a.a) != null ? alarmRingEpoch(a.a) : Infinity);
+        const eb = b.ring ? 0 : (alarmRingEpoch(b.a) != null ? alarmRingEpoch(b.a) : Infinity);
+        return ea - eb;
+      });
+      // Action-Buttons der Benachrichtigung (max. 3): je Wecker lauten stoppen,
+      // Distanz-Wecker deaktivieren/aktivieren, sonst loeschen
+      const acts = [];
+      for (const en of sorted.slice(0, 3)) {
+        const a = en.a;
+        if (en.ring || ringing.has(en.aKey)) acts.push({ akey: en.aKey, mode: "stop", label: "Stopp: " + (a.name || "Wecker") });
+        else acts.push(a.paused   // v1.6.57: pausieren/aktivieren für ALLE Wecker (auch Zeit-Wecker), nicht mehr löschen
+          ? { akey: en.aKey, mode: "resume", label: "An: " + (a.name || "Wecker") }
+          : { akey: en.aKey, mode: "pause", label: "Aus: " + (a.name || "Wecker") });
+      }
+      arr.push({
+        key: "wecker-gesamt",
+        title: "🦉 " + naEntries.length + (naEntries.length === 1 ? " Wecker" : " Wecker") +
+          (sorted[0].a.name ? " · nächster: " + sorted[0].a.name : ""),
+        text: naEntries.map(en => en.a.name + " – " + en.cond + en.when).join("\n"),
+        tab: sorted[0].a.tabSn || "",
+        actions: acts
+      });
+    }
+    const pe = packNativeEntry();   // v1.6.35: eigene 🐿️-Nachricht
+    if (pe) arr.push(pe);
+    nativeCall("syncAlarms", JSON.stringify(arr));   // leer: alle Nachrichten verschwinden
+  }
+  syncGeofences();   // native Geofences für Distanz-Wecker (Hintergrund) aktualisieren
+  // 🦉 in der Statusleiste: immer sichtbar, ausgegraut ohne Wecker, mit Zahl
+  // (inkl. läutender, bereits ausgelöster) in der normalen Farbe ab 1 Wecker
+  alarmInd.classList.toggle("empty", !entries.length);
+  alarmInd.textContent = "🦉" + (entries.length ? " " + entries.length : "");
+  if (alarmList.hidden) return;
+  if (!entries.length) {
+    // v1.6.50: harmonisierte Kopfzeile mit den Freigaben der Art, auch leer
+    alarmList.innerHTML = artHeadHtml("clk") + artHintHtml("clk") +
+      '<div class="alrow"><span class="afsname dim">Keine Wecker gestellt.</span></div>';
+    return;
+  }
+  alarmList.innerHTML = artHeadHtml("clk") + artHintHtml("clk") + entries.map(en => {
+    let btns = "";
+    if (en.ring)
+      btns += '<button class="afbtn" data-amute="' + escapeHtml(en.aKey) + '" title="Läuten sofort beenden">🔕</button>';
+    // v1.6.57: ⏸/▶ für ALLE Wecker (auch Zeit-Wecker); ausgegraut bei aktivem,
+    // farbig bei pausiertem Wecker, vor dem Lösch-✗
+    btns += '<button class="afbtn' + (en.a.paused ? " pzon" : "") + '" data-apause="' + escapeHtml(en.aKey) + '" title="' +
+      (en.a.paused ? "Wecker wieder aktivieren" : "Wecker pausieren (läutet nicht, bleibt gestellt)") + '">' +
+      (en.a.paused ? "▶" : "⏸") + "</button>";
+    btns += '<button class="afbtn" data-adele="' + escapeHtml(en.aKey) + '" title="Wecker entfernen">✗</button>';
+    return '<div class="alrow" data-akey="' + escapeHtml(en.aKey) + '" title="Zum Reiter wechseln">' +
+      '<span class="afsname">🦉 ' + escapeHtml(en.a.name) + " – " + en.cond + en.when + "</span>" +
+      btns + "</div>";
+  }).join("");
+}
+alarmInd.addEventListener("click", e => {
+  e.stopPropagation();
+  alarmList.hidden = !alarmList.hidden;
+  if (!alarmList.hidden) { fhList.hidden = true; pkgList.hidden = true; }   // nur eine der Info-Listen
+  renderAlarmInd();
+});
+document.addEventListener("click", e => {
+  if (!alarmList.hidden && !e.target.closest("#alarmList") && !e.target.closest("#alarmInd"))
+    alarmList.hidden = true;
+});
+
+// ---------- 🕊️ Finde nach Hause in der Statusleiste ----------
+// Gleiche Mechanik wie 🦉: ausgegraut ohne aktive Hinweise, mit Zahl und in
+// normaler (blauer) Farbe, sobald ein Hinweis aktiv ist. Klick zeigt die Liste
+// der aktiven Hinweise (Linie, Richtung, Station, Uhrzeit, „losgehen“).
+function renderFhInd() {
+  const n = fhCandidates.size;
+  fhInd.classList.toggle("empty", !n);
+  fhInd.textContent = "🕊️" + (n ? " " + n : "");
+  if (fhList.hidden) return;
+  // v1.6.50: harmonisierte Kopfzeile „Nach-Hause-Alarme:“ mit Freigaben der Art
+  let html = artHeadHtml("fh") + artHintHtml("fh");
+  if (n)
+    html += '<div class="alrow"><span class="afsname dim">Aktive Hinweise:</span></div>' +
+      [...fhCandidates.values()]
+      .sort((a, b) => (a.los || 0) - (b.los || 0))
+      .map(c => '<div class="alrow"><span class="afsname">🕊️ ' + escapeHtml(c.line) + " → " + escapeHtml(c.dir) +
+        " · " + escapeHtml(c.station) + " " + escapeHtml(c.clock) + " Uhr (" +
+        (c.los > 0 ? "in " + c.los + " min losgehen" : "jetzt losgehen") + ")</span></div>").join("");
+  // Einstellungen pro Ziel (Adress- und Haltestellenfavoriten): aufgelistet,
+  // über ✎ im ursprünglichen 🕊️-Dialog änderbar, über ✗ löschbar
+  const sets = [];
+  addrFavs.forEach((f, i) => { if (f.fh) sets.push({ kind: "addr", id: i, name: f.label || f.name, cfg: f.fh }); });
+  for (const sn in fhStopCfg) {
+    const c = fhStopCfg[sn]; if (!c) continue;
+    const st = stops.find(x => x.shortName === sn);
+    sets.push({ kind: "stop", id: sn, name: st ? st.name : sn, cfg: c });
+  }
+  html += '<div class="alrow"><span class="afsname dim">Einstellungen (pro Ziel):</span></div>';
+  if (!sets.length)
+    html += '<div class="alrow alhint"><span class="afsname dim">Noch kein Ziel eingerichtet – 🕊️ bei einem Adress- oder Haltestellenfavoriten antippen und dort „Finde nach Hause“ einrichten.</span></div>';
+  else
+    html += sets.map(t => {
+      fhDefaults(t.cfg);
+      return '<div class="alrow" title="🕊️-Einstellungen für „' + escapeHtml(t.name) + '“">' +
+        '<span class="afsname">' + (t.cfg.on ? "🕊️ " : "🕊️ (aus) ") + escapeHtml(t.name) +
+        " · bis " + t.cfg.posR + " m · spätestens in " + t.cfg.losWin + " min los · Ziel " + t.cfg.tgtR + " m</span>" +
+        '<button class="afbtn' + (t.cfg.on ? "" : " pzon") + '" data-fhpause="' + t.kind + ":" + escapeHtml(String(t.id)) + '" title="' +
+        (t.cfg.on ? "Ziel pausieren (keine Hinweise mehr, Einstellungen bleiben)" : "Ziel wieder aktivieren") + '">' +
+        (t.cfg.on ? "⏸" : "▶") + "</button>" +
+        '<button class="afbtn" data-fhedit="' + t.kind + ":" + escapeHtml(String(t.id)) + '" title="Einstellungen ändern (öffnet den 🕊️-Dialog)">✎</button>' +
+        '<button class="afbtn" data-fhdel="' + t.kind + ":" + escapeHtml(String(t.id)) + '" title="Finde nach Hause für dieses Ziel löschen">✗</button></div>';
+    }).join("");
+  fhList.innerHTML = html;
+}
+fhInd.addEventListener("click", e => {
+  e.stopPropagation();
+  fhList.hidden = !fhList.hidden;
+  if (!fhList.hidden) { alarmList.hidden = true; pkgList.hidden = true; }   // nur eine der Info-Listen
+  renderFhInd();
+});
+document.addEventListener("click", e => {
+  if (!fhList.hidden && !e.target.closest("#fhList") && !e.target.closest("#fhInd")) fhList.hidden = true;
+});
+fhList.addEventListener("click", e => {
+  const pz = e.target.closest("[data-fhpause]");   // v1.6.57: Ziel pausieren/aktivieren
+  if (pz) {
+    e.stopPropagation();
+    const p = pz.dataset.fhpause.split(":");
+    let cfg = null, name = "";
+    if (p[0] === "addr") {
+      const f = addrFavs[Number(p[1])];
+      if (f && f.fh) { cfg = f.fh; name = f.label || f.name; }
+    } else {
+      cfg = fhStopCfg[p[1]] || null;
+      const st = cfg && stops.find(x => x.shortName === p[1]);
+      name = st ? st.name : p[1];
+    }
+    if (cfg) {
+      cfg.on = !cfg.on;
+      if (p[0] === "addr") saveAddrFavs(); else saveFhStopCfg();
+      setLocNote(cfg.on ? "▶ Tauben-Alarm aktiv: " + name + "." : "⏸ Tauben-Alarm pausiert: " + name + " (läutet nicht, Ziel bleibt eingerichtet).");
+      renderFhInd();
+      try { fhMsgUpdate(false); } catch (err) {}
+      try { updateFhNotification(); } catch (err) {}
+    }
+    return;
+  }
+  const edit = e.target.closest("[data-fhedit]");
+  if (edit) {
+    e.stopPropagation();
+    const p = edit.dataset.fhedit.split(":");
+    openFhDlg(p[0], p[0] === "addr" ? Number(p[1]) : p[1]);   // ursprünglicher 🕊️-Dialog
+    return;
+  }
+  const del = e.target.closest("[data-fhdel]");
+  if (del) {
+    e.stopPropagation();
+    const p = del.dataset.fhdel.split(":");
+    let name = "";
+    if (p[0] === "addr") {
+      const f = addrFavs[Number(p[1])];
+      if (f) { name = f.label || f.name; delete f.fh; saveAddrFavs(); renderAddrFavs(); }
+    } else {
+      const st = stops.find(x => x.shortName === p[1]);
+      name = st ? st.name : p[1];
+      delete fhStopCfg[p[1]];
+      saveFhStopCfg(); renderStopFavs();
+    }
+    setLocNote("🕊️ Finde-nach-Hause für „" + name + "“ gelöscht.");
+    renderFhInd();   // Liste sofort ohne den gelöschten Eintrag neu aufbauen
+  }
+});
+
+// ---------- 🐿️ Eichhörnchen-Alarme in der Statusleiste (v1.6.33) ----------
+// Gleiche Mechanik wie 🦉 und 🕊️: ausgegraut, solange kein Eichhörnchen-Alarm
+// gestellt ist; ab einem Alarm leuchtet das Symbol in seiner Eichhörnchen-
+// Farbe (Braunorange) und zeigt die Zahl. Klick zeigt die Liste aller
+// Eichhörnchen-Alarme (Linie, Richtung, Tage, Station, nächste Abfahrt);
+// ✎ öffnet den zugehörigen 🐿️-Dialog zum Bearbeiten, ✗ löscht den Alarm.
+function renderPkgInd() {
+  const n = packAlarms.length;
+  pkgInd.classList.toggle("empty", !n);
+  pkgInd.textContent = "🐿️" + (n ? " " + n : "");
+  if (pkgList.hidden) return;
+  if (!n) {
+    // v1.6.50: harmonisierte Kopfzeile „Abfahrts-Alarme:“ mit Freigaben der Art
+    pkgList.innerHTML = artHeadHtml("pkg") + artHintHtml("pkg") +
+      '<div class="alrow"><span class="afsname dim">Keine Eichhörnchen-Alarme gestellt – 🐿️ in der Kopfzeile des Stationsreiters setzt einen.</span></div>';
+    return;
+  }
+  pkgList.innerHTML = artHeadHtml("pkg") + artHintHtml("pkg") + packAlarms.map(a => {
+    const days = (a.on || []).map((b, i) => b ? PACK_DAYS[i] : null).filter(Boolean).join(", ") || "kein Tag";
+    const occ = packNextOcc(a);
+    const next = occ ? " · nächste: " + PACK_DAYS[occ.wd] + " " + occ.t : "";
+    // v1.6.35: letzte Meldung des Wachpostens direkt in der Liste (das Fenster
+    // poppt nur noch beim Ausloesen, Kommunikation laeuft ueber diese Liste)
+    const msg = a.lastMsg && a.lastMsgTs && Date.now() - a.lastMsgTs < 36 * 3600000 ? a.lastMsg : "";
+    return '<div class="alrow' + (ringing.has(a.id) ? " ring" : "") + '" data-pkrow="' + escapeHtml(a.id) + '" title="Eichhörnchen-Dialog zum Bearbeiten öffnen">' +
+      '<span class="afsname">🐿️ ' + escapeHtml(a.line) + " → " + escapeHtml(a.dir || "?") +
+      " · <b>" + escapeHtml((a.days || []).filter(Boolean)[0] || "?") + "</b> · " + escapeHtml(days) +
+      ' · <span class="dim">' + escapeHtml(a.name || a.sn) + escapeHtml(next) + "</span></span>" +
+      '<button class="afbtn' + (a.paused ? " pzon" : "") + '" data-pkpause="' + escapeHtml(a.id) + '" title="' +
+      (a.paused ? "Alarm wieder aktivieren" : "Alarm pausieren (läutet nicht, Prüfung läuft weiter)") + '">' +
+      (a.paused ? "▶" : "⏸") + "</button>" +
+      '<button class="afbtn" data-pkedit="' + escapeHtml(a.id) + '" title="Eichhörnchen-Alarm bearbeiten (öffnet den 🐿️-Dialog)">✎</button>' +
+      '<button class="afbtn" data-pkdel="' + escapeHtml(a.id) + '" title="Eichhörnchen-Alarm löschen">✗</button>' +
+      (msg ? '<div class="alrowmsg dim">' + escapeHtml(msg) + "</div>" : "") +
+      "</div>";
+  }).join("");
+}
+pkgInd.addEventListener("click", e => {
+  e.stopPropagation();
+  pkgList.hidden = !pkgList.hidden;
+  if (!pkgList.hidden) { alarmList.hidden = true; fhList.hidden = true; }   // nur eine der Info-Listen
+  renderPkgInd();
+});
+document.addEventListener("click", e => {
+  if (!pkgList.hidden && !e.target.closest("#pkgList") && !e.target.closest("#pkgInd"))
+    pkgList.hidden = true;
+});
+pkgList.addEventListener("click", e => {
+  const pz = e.target.closest("[data-pkpause]");   // v1.6.57: Alarm pausieren/aktivieren
+  if (pz) {
+    e.stopPropagation();
+    const a = packAlarms.find(x => x.id === pz.dataset.pkpause);
+    if (a) {
+      a.paused = !a.paused;
+      savePackAlarms();
+      setLocNote(a.paused ? "⏸ Eichhörnchen-Alarm pausiert: Linie " + a.line + " an " + (a.name || a.sn) + " (läutet nicht, Prüfung läuft weiter)."
+                          : "▶ Eichhörnchen-Alarm aktiv: Linie " + a.line + " an " + (a.name || a.sn) + ".");
+      pkgMsgUpdate();
+      renderPkgInd();
+      renderAlarmInd();
+    }
+    return;
+  }
+  const edit = e.target.closest("[data-pkedit]");
+  if (edit) {
+    e.stopPropagation();
+    const a = packAlarms.find(x => x.id === edit.dataset.pkedit);
+    if (a) openPackDlg(null, a);
+    return;
+  }
+  const del = e.target.closest("[data-pkdel]");
+  if (del) {
+    e.stopPropagation();
+    const a = packAlarms.find(x => x.id === del.dataset.pkdel);
+    if (a) {
+      packAlarms = packAlarms.filter(x => x.id !== a.id);   // gleiche Kette wie im 🐿️-Dialog
+      stopRinging(a.id, true);
+      firedAlarms.delete(a.id);
+      savePackAlarms();
+      setLocNote("🐿️ Eichhörnchen-Alarm gelöscht: Linie " + a.line + " an " + (a.name || a.sn) + ".");
+      pkgMsgUpdate();
+      renderPkgInd();   // Liste sofort ohne den gelöschten Eintrag neu aufbauen
+    }
+    return;
+  }
+  const row = e.target.closest("[data-pkrow]");   // Zeile ohne Knopf antippen = bearbeiten
+  if (row) {
+    e.stopPropagation();
+    const a = packAlarms.find(x => x.id === row.dataset.pkrow);
+    if (a) openPackDlg(null, a);
+  }
+});
+alarmList.addEventListener("click", e => {
+  const mute = e.target.closest("[data-amute]");
+  if (mute) {
+    e.stopPropagation();
+    const k = mute.dataset.amute;
+    const nm = (ringing.get(k) && ringing.get(k).name) || (alarms.get(k) && alarms.get(k).name) || "Wecker";
+    if (ringing.has(k)) {
+      stopRinging(k);           // beendet Läuten + deaktiviert Distanz-Wecker
+      firedAlarms.delete(k);
+      setLocNote("🔕 Läuten beendet: " + nm);
+    }
+    renderAlarmInd();
+    renderTabs();
+    if (currentBus) renderBusPanel();
+    return;
+  }
+  const pz = e.target.closest("[data-apause]");
+  if (pz) {
+    e.stopPropagation();
+    const k = pz.dataset.apause;
+    const a = alarms.get(k);
+    if (a) {
+      a.paused = !a.paused;
+      saveAlarms();
+      try { nativeClockResync(); } catch (err) {}   // v1.6.57: pausierte Zeit-Wecker nativ abmelden, Geofences neu planen
+      setLocNote(a.paused ? "⏸ Eulen-Alarm pausiert: " + a.name + " (läutet nicht, bleibt gestellt)." : "▶ Eulen-Alarm aktiv: " + a.name + ".");
+    }
+    renderAlarmInd();
+    renderTabs();
+    if (currentBus) renderBusPanel();
+    return;
+  }
+  const de = e.target.closest("[data-adele]");
+  if (de) {
+    e.stopPropagation();
+    const k = de.dataset.adele;
+    const nm = (ringing.get(k) && ringing.get(k).name) || (alarms.get(k) && alarms.get(k).name) || "Wecker";
+    alarms.delete(k);
+    saveAlarms();
+    stopRinging(k, true);
+    firedAlarms.delete(k);
+    nativeCall("cancelAlarm", k);
+    setLocNote("🔕 Wecker entfernt: " + nm);
+    renderAlarmInd();
+    renderTabs();
+    if (currentBus) renderBusPanel();
+    return;
+  }
+  const row = e.target.closest("[data-akey]");
+  if (!row) return;
+  const a = alarms.get(row.dataset.akey);
+  if (!a) return;
+  const i = tabs.findIndex(t => t.sn === a.tabSn);
+  if (i >= 0) activateTab(i, false);
+  alarmList.hidden = true;
+});
+
+// ---------- Entfernung & Fußweg-Routing ----------
+const walkCache = JSON.parse(localStorage.getItem("kvg-walk2") || "{}"); // sn -> {m,lat,lon,ts}
+function dist(pos, stop) {
+  const R = 6371000, rad = Math.PI / 180;
+  const dLat = (stop.lat - pos.lat) * rad, dLon = (stop.lon - pos.lon) * rad;
+  const a = Math.sin(dLat / 2) ** 2 +
+    Math.cos(pos.lat * rad) * Math.cos(stop.lat * rad) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+function formatDist(m) {
+  return m < 1000 ? Math.round(m) + " m" : (m / 1000).toFixed(1).replace(".", ",") + " km";
+}
+function saveWalkCache() {
+  try { localStorage.setItem("kvg-walk2", JSON.stringify(walkCache)); } catch (e) {}
+}
+async function walkMeters(stop) {
+  const pos = walkOrigin(stop.shortName);   // eigene Position des Reiters vorrangig
+  if (!pos) return null;
+  const c = walkCache[stop.shortName];
+  // echte Wegdaten: 24 h gültig; Schätzung (~, Luftlinie × 1,3): nur 10 min, dann Router neu versuchen
+  if (c && Math.abs(c.lat - pos.lat) < 0.0002 && Math.abs(c.lon - pos.lon) < 0.0002 &&
+      Date.now() - c.ts < (c.est ? 6e5 : 864e5)) {
+    return c.m;
+  }
+  const air = dist(pos, stop);
+  try {
+    const url = FOOT_ROUTER + "/" + pos.lon + "," + pos.lat + ";" + stop.lon + "," + stop.lat + "?overview=false";
+    const res = await apiFetch("osrm", url);
+    if (res.ok) {
+      const data = await res.json();
+      if (data.routes && data.routes[0]) {
+        walkCache[stop.shortName] = { m: data.routes[0].distance, est: false, lat: pos.lat, lon: pos.lon, ts: Date.now() };
+        saveWalkCache();
+        return data.routes[0].distance;
+      }
+    }
+  } catch (e) {}
+  const est = air * 1.3; // Schätzung (Router nicht erreichbar): Luftlinie × 1,3
+  walkCache[stop.shortName] = { m: est, est: true, lat: pos.lat, lon: pos.lon, ts: Date.now() };
+  saveWalkCache();
+  return est;
+}
+function isEst(sn) {
+  const c = walkCache[sn];
+  return !!(c && c.est);
+}
+
+// ---------- Bussteige (A1, B3 ...) ----------
+let steige = null; // shortName -> [{label, stopPoint}]
+try { steige = JSON.parse(localStorage.getItem("kvg-steige2") || "null"); } catch (e) {}
+function saveSteige() {
+  try { localStorage.setItem("kvg-steige2", JSON.stringify(steige)); } catch (e) {}
+}
+async function getSteige() {
+  if (steige) return;
+  try {
+    const res = await apiFetch("kvg", PLATFORMS_URL, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" } });
+    if (!res.ok) return;
+    const data = await res.json();
+    steige = {};
+    for (const p of (data.stopPoints || [])) {
+      const sn = String(p.shortName || "");
+      if (!sn) continue;
+      (steige[sn] = steige[sn] || []).push({ label: String(p.label || ""), stopPoint: String(p.stopPoint || "") });
+    }
+    saveSteige();
+  } catch (e) {}
+}
+async function loadPlatforms(sn) {
+  if (isRS(sn)) return {};   // v1.5.0: Fern-Stationen ohne KVG-Steige
+  if (isDB(sn)) return dbPlatformCache.get(sn) || {};
+  await getSteige();
+  const list = steige && steige[sn];
+  // Bei Stationen mit hoechstens 2 Steigen (typisch A/B) keine Steig-Anzeige
+  if (!list || list.length < 3) return {};
+  const map = {}; // tripId -> label
+  await Promise.all(list.map(async p => {
+    if (!p.label || !p.stopPoint) return;   // unbeschriftete/technische Steige ueberspringen
+    try {
+      const res = await apiFetch("kvg", STEIG_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: "stopPoint=" + encodeURIComponent(p.stopPoint)
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const all = [...(data.actual || []), ...(data.old || [])];
+      for (const d of all) if (d.tripId) map[d.tripId] = p.label;
+    } catch (e) {}
+  }));
+  return map;
+}
+
+// ---------- DB-Live-Auskunft über NAH.SH-HAFAS (DB Regio Nord) ----------
+const dbPlatformCache = new Map(); // sn -> { tripId: Gleis/Kante }
+function flashAPI(kind) {
+  const el = document.querySelector('#apiInd [data-ind="' + kind + '"]');
+  if (!el) return;
+  el.classList.remove("ping");
+  void el.offsetWidth;   // Animation neu starten
+  el.classList.add("ping");
+}
+
+// ---------- API-Statistik (Anzahl + Datenmenge je Dienst, v1.5.0 mit LED-Kette) ----------
+// v1.5.0: label = Kurzbezeichnung in der LED-Legende, desc = Spezifikation (auch im
+// Über-Reiter). Neue regionale Dienste: VBB (Berlin/Brandenburg), VVS (Raum Stuttgart),
+// DVB (Dresden) für die Fern-Stationen; db bleibt der interne Schlüssel der nah.sh-HAFAS.
+// v1.5.4: Reihenfolge nach Wichtigkeit sortiert (DELFI zuerst, Kiel-Quellen ans Ende);
+// die Objekt-Reihenfolge bestimmt LED-Kette, Legende, Datenverbrauchs-Statistik und Über-Reiter.
+const API_KINDS = {
+  delfi:{ label: "DELFI", desc: "Verspätungen aus dem echten DELFI-Pool (Mobilithek, GTFS-Realtime per Clientzertifikat, Solldaten aus dem offiziellen nah.sh-GTFS des Landes Schleswig-Holstein, CC BY 4.0), aufbereitet über das serverseitige delfiproxy.php: Dessen Overlay hat im nah.sh-Gebiet Vorrang (lückenloser Bestand mit exakten Haltestellen-IDs), gtfs.de ergänzt Fahrten ohne DELFI-Treffer (etwa IC/ICE); erst ab 60 Sekunden Verspätung erscheint der blaue DELFI-Chip; seit v1.6.0 zählt die LED auch die Verbindungssuchen des eigenen delfirouting-Routers (delfirouting.php, dieselbe Server-Infrastruktur auf pixcaelium) mit", color: "#647CFF" },
+  db:   { label: "nah.sh", desc: "NAH.SH-HAFAS (DB Regio Nord): Echtzeit-Zugabfahrten rund um Kiel, deutschlandweite Verbindungs- und Stationssuche und Fallback aller Regionen ohne eigenen Live-Dienst (Fahrplan bundesweit, Echtzeit soweit vorhanden)", color: "#EC0016" },
+  gtf:  { label: "gtfs.de", desc: "Bundesweite Verspätungen aus dem freien DELFI-Sammelstream von gtfs.de (GTFS-Realtime, alle 10 Sekunden, CC BY 4.0), aufbereitet über das serverseitige gtfsproxy.php als kleine Antwort je Station und als Overlay über die geplanten Zeilen der Fern-Stationen gelegt (Schiene exakt an die Planzeit gebunden, Busse nur bei konsistenter Verspätung der Linie); im nah.sh-Gebiet ergänzt er das DELFI-Overlay, außerhalb dessen Fußabdruck ist er die einzige Verspätungsquelle", color: "#14b8a6" },
+  nom:  { label: "OSM",  desc: "Photon und Nominatim auf OpenStreetMap-Basis: Adressen und POIs (Photon zuerst, Nominatim als Fallback)", color: "#7EBC6F" },
+  osrm: { label: "OSRM", desc: "OSRM-Routing auf dem OpenStreetMap-Wegenetz (routing.openstreetmap.de): Fuß- und Fahrwege, Fußprofil 5 km/h", color: "#FF7F2A" },
+  vbb:  { label: "VBB",  desc: "Verkehrsverbund Berlin-Brandenburg: Live-Abfahrten der Fern-Stationen in Berlin und Brandenburg über v6.vbb.transport.rest mit Echtzeit-Verspätungen; seit v1.5.5 auch Router der Verbindungssuche, wenn Start und Ziel in Berlin/Brandenburg liegen", color: "#F5C500" },
+  vvs:  { label: "VVS",  desc: "Verkehrs- und Tarifverbund Stuttgart: Live-Abfahrten der 
