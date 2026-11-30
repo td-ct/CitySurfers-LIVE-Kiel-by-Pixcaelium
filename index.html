@@ -1007,7 +1007,7 @@
     </div>
     <div class="searchbox" id="addrBox">
       <input type="search" id="addrSearch" placeholder="Startadresse, Koordinaten (54.32, 10.13), Locator (JO49sk), Karten-Link …" autocomplete="off" />
-      <button class="gpsbtn" id="posBtn" title="GPS als Startpunkt der Adresssuche: grau = einschalten bzw. Position übernehmen, gelb = neu orten (ohne Dialog), grün = GPS ausschalten">GPS</button>
+      <button class="gpsbtn" id="posBtn" title="GPS als Startpunkt der Adresssuche: grau = Position übernehmen, grün = die aktuelle Position läuft laufend ins Feld (Druck pausiert, Position bleibt stehen), gelb = pausiert, Druck übernimmt frisch und läuft wieder laufend nach">GPS</button>
       <button class="ddbtn" id="addrDdBtn" title="Passende Adressen als Auswahlliste anzeigen" aria-label="Adressvorschläge anzeigen">▾</button>
       <button class="addrclr" id="addrClearBtn" title="Suchtext leeren – ist eine Adresse aktiv, wird sie abgewählt (zurück zu GPS)">✕</button>
       <div class="suggestions" id="addrSug" hidden></div>
@@ -1030,7 +1030,7 @@
     </div>
     <div class="searchbox">
       <input type="search" id="stopSearch" placeholder="Haltestelle suchen oder aus Liste wählen …" autocomplete="off" />
-      <button class="gpsbtn" id="gpsGoBtn" title="GPS für die Haltestellensuche, Liste sortiert danach: grau = einschalten bzw. Position übernehmen, gelb = neu orten (ohne Dialog), grün = GPS ausschalten">GPS</button>
+      <button class="gpsbtn" id="gpsGoBtn" title="GPS für die Haltestellensuche, Liste sortiert danach: grau = Position übernehmen, grün = die aktuelle Position läuft laufend ins Feld (Druck pausiert, Position bleibt stehen), gelb = pausiert, Druck übernimmt frisch und läuft wieder laufend nach">GPS</button>
 
       <button class="ddbtn" id="listModeBtn" title="Listenansicht wechseln: Hierarchisch (nach Haltestellen) oder Abfahrten in Laufweite (nächste 30 Minuten, gemeinsam nach Fußweg sortiert)" aria-label="Listenansicht wechseln">☰</button>
       <button class="ddbtn" id="ddBtn" title="Alle Haltestellen anzeigen" aria-label="Alle Haltestellen anzeigen">▾</button>
@@ -1432,6 +1432,8 @@ try {
 function saveRoutePickGps() { try { localStorage.setItem("kvg-rtpickgps", JSON.stringify(routePickGps)); } catch (e) {} }
 let routePickRefreshFn = null;   // Refresh-Closure des gerade offenen Start-/Ziel-Auswahl-Dialogs
 const GPS_STALE_M = 200;   // ab dieser Entfernung (m) zur gespeicherten Position: GPS-Knopf gelb
+const GPS_FOLLOW_M = 25;       // v1.6.77: laufende Follow-Uebernahme uebernimmt neu ab dieser Bewegung (m)
+const GPS_FOLLOW_MS = 10000;  // v1.6.77: Follow-Uebernahmen je Feld hoechstens alle 10 s
 function listPos() { return stopGpsPos || (addrPos || null); }
 
 // Bei neuem Standort (GPS-Update, Adresse, Favorit):
@@ -1529,7 +1531,8 @@ function onPos(pos) {
   gpsErrShown = false;
   renderGpsBtn();
   renderAcc();
-  updateGpsBtns();   // Knopffarben nachziehen (grün ≤ 200 m, gelb darüber)
+  updateGpsBtns();   // Knopffarben nachziehen (gruen = Follow laeuft, gelb = pausiert)
+  gpsFollowTick();   // v1.6.77: grüne GPS-Knöpfe fuehren ihre Felder regelmaessig nach
   updateTripDot();   // Punkte bei jedem GPS-Fix kontinuierlich nachfuehren
   updateRouteDots();
   try {
@@ -1681,8 +1684,9 @@ function updateGpsDlg() {
 // GPS-Knopf-Zustand: "off" = grau (GPS aus), "busy" = blau pulsierend (Suche
 // läuft), "ok" = grün (keine Position oder aktuelle Ortung ≤ 200 m von der
 // gespeicherten), "stale" = gelb (weiter als 200 m davon entfernt).
-// Klick-Semantik (gpsBtnClick): grau = einschalten/übernehmen, gelb = neu orten
-// ohne Dialog, grün = GPS ausschalten.
+// Klick-Semantik (gpsBtnClick, v1.6.77): grau = Position übernehmen (Dialog nur
+// bei schlechter Ortung), grün = laufendes Nachfuehren pausiert (gelb, Position
+// bleibt eingefroren), gelb = frisch übernehmen und wieder laufend nachführen.
 function gpsBtnState(stored) {
   if (gpsState === "searching") return "busy";
   if (gpsState !== "on" || !myPos) return "off";
@@ -1690,25 +1694,118 @@ function gpsBtnState(stored) {
   return "ok";
 }
 // Feld-lokaler GPS-Knopf-Zustand (Adressfeld, Haltestellen-Suchfeld, Route-Dialog,
-// Start-/Ziel-Auswahl): Drei Zustaende je Feld – grau = nichts uebernommen (Liste
-// alphabetisch bzw. nach Aehnlichkeit), gruen = die gespeicherte Position gilt
-// (bleibt auch stehen, wenn das GPS aus ist), gelb = Position > 200 m gewandert
-// (Druck nimmt die neue sofort). "GPS aus" beendet NUR die Uebernahme dieses
-// Feldes, das GPS selbst laeuft weiter.
-function gpsLocalBtnState(stored) {
+// Start-/Ziel-Auswahl, Favoritenlisten): Vier Zustaende je Feld (v1.6.77) –
+// grau = nichts uebernommen, gruen = die aktuelle Position wird REGELMAESSIG
+// ins Feld nachgefuehrt (Druck pausiert), gelb = pausiert/eingefroren (Druck
+// uebernimmt frisch und stellt das Nachfuehren wieder an), blau = Ortung laeuft.
+// Verlaesst der Nutzer das Feld (gefundene Adresse, gewaehlte Station, geschlossener
+// Dialog), pausiert das Follow von selbst: Knopf gelb, Position bleibt stehen.
+function gpsLocalBtnState(stored, fkey) {   // v1.6.77: fkey = Follow-Schluessel des Feldes
   if (gpsState === "searching") return "busy";
   if (!stored) return "off";
-  if (gpsState === "on" && myPos && dist(myPos, stored) > GPS_STALE_M) return "stale";
+  // v1.6.77 (Timo-Wunsch 30.11.2026): Gruen heisst jetzt, dass der Knopf die
+  // aktuelle Position REGELMAESSIG in dieses Feld nachfuehrt (gpsFollow). Ist
+  // das nicht der Fall (pausiert, Kontext verlassen oder GPS aus), steht der
+  // Knopf GELB: die gespeicherte Position bleibt eingefroren stehen, ein Druck
+  // uebernimmt frisch und stellt das regelmaessige Nachfuehren wieder an.
+  if (gpsState !== "on" || !(fkey && gpsFollow[fkey])) return "stale";
   return "ok";
 }
 function gpsBtnCls(st) { return st === "ok" ? " active" : st === "stale" ? " stale" : st === "busy" ? " busy" : ""; }
+// ---------- v1.6.77: Regelmaessiges Nachfuehren (gpsFollow) ----------
+// Ein grüner feld-lokaler GPS-Knopf fuehrt die aktuelle Position REGELMAESSIG
+// in sein Feld nach (alle GPS_FOLLOW_MS hoechstens einmal, ab GPS_FOLLOW_M
+// Bewegung, nur bei guter Ortung). Verlaesst der Nutzer das Feld (gefundene
+// Adresse im Adressfeld, gewaehlte Station im Suchfeld, Reiter-/Kontextwechsel,
+// geschlossener Dialog), endet das Follow: Der Knopf wird GELB, die Position
+// bleibt eingefroren stehen. Druck auf gelb (oder grau) stellt das Follow
+// (wieder) an und uebernimmt sofort frisch.
+const gpsFollow = {};   // Schluessel -> {ts, lat, lon}: letzte Follow-Uebernahme des Feldes
+function gpsFollowOn(k, p) { gpsFollow[k] = { ts: Date.now(), lat: p && p.lat != null ? p.lat : null, lon: p && p.lon != null ? p.lon : null }; updateGpsBtns(true); }
+function gpsFollowOff(k) { if (gpsFollow[k]) { delete gpsFollow[k]; updateGpsBtns(true); } }
+function gpsFollowKeyOf(kind) {
+  if (kind === "addr") return "addr";
+  if (kind === "stops") return "stops";
+  if (kind === "dephead") return depGpsTargetSn ? "dephead:" + depGpsTargetSn : "dephead";
+  if (kind === "route") return "route:" + gpsTakeWhich;
+  return kind;   // addrFav/stopFav/bk:start/rpick:dest ... sind schon schluesselgleich
+}
+function gpsFollowStoredOf(k) {   // gespeicherte Position des Feldes (null = Feld leer)
+  if (k === "addr") return addrPos && addrPos.gps ? addrPos : null;
+  if (k === "stops") return stopGpsPos;
+  if (k.indexOf("dephead:") === 0) { const sn = k.slice(8); return tabGps[sn] || depGps || null; }
+  if (k.indexOf("route:") === 0) { const w = k.slice(6); return routeSel[w] && routeSel[w].gps ? routeSel[w] : null; }
+  if (k.indexOf("rpick:") === 0) return routePickGps[k.slice(6)] || null;
+  if (k === "addrFav") return sortGps.addrFav;
+  if (k === "stopFav") return sortGps.stopFav;
+  return null;   // bk:* haelt seinen Speicher im Dialog
+}
+function gpsFollowLive(k) {   // arbeitet der Nutzer noch an diesem Feld/Kontext?
+  if (k.indexOf("route:") === 0) return !!document.getElementById("routeDlg");
+  if (k.indexOf("rpick:") === 0) return !!routePickRefreshFn;
+  if (k.indexOf("bk:") === 0) return !!document.getElementById("bikeDlg");
+  if (k === "addrFav") return !addrFavPanel.hidden;
+  if (k === "stopFav") return !stopFavPanel.hidden;
+  if (k.indexOf("dephead:") === 0) return !!(currentStop && currentStop.shortName === k.slice(8));
+  return true;   // addr/stops: Feld oben, Follow laeuft bis zum Kontextwechsel
+}
+function gpsFollowAdopt(k, p) {   // stille Follow-Uebernahme (kein Hinweis, keine Suchfeld-Reset)
+  if (k === "addr") {
+    addrPos = { lat: p.lat, lon: p.lon, gps: true, label: "GPS-Position (±" + Math.round(p.accuracy || 0) + " m)" };
+    try { localStorage.setItem("kvg-addr", JSON.stringify(addrPos)); } catch (e) {}
+    renderAddrChip();
+    positionReset();
+    renderPanels();
+  } else if (k === "stops") {
+    setStopGpsPos({ lat: p.lat, lon: p.lon, acc: Math.round(p.accuracy || 0), ts: Date.now() });
+  } else if (k.indexOf("dephead:") === 0) {
+    const sn = k.slice(8);
+    tabGps[sn] = { lat: p.lat, lon: p.lon, acc: Math.round(p.accuracy || 0), ts: Date.now() };
+    saveTabGps();
+    const v = stopViews.get(sn);   // Fußwege dieses Reiters neu berechnen
+    if (v) v.meters = null;
+    renderPanels();
+    renderViews();
+    enrichVisible(true);
+    updateGpsBtns(true);
+  } else if (k.indexOf("route:") === 0) {
+    routeGpsSet(k.slice(6), p, true);   // quiet: kein Hinweis beim laufenden Nachfuehren
+  } else if (k.indexOf("rpick:") === 0) {
+    routePickGpsAdopt(k.slice(6), p, true);
+  } else if (k.indexOf("bk:") === 0) {
+    bkGpsFieldAdopt(k.slice(3), p, true);
+  } else if (k === "addrFav" || k === "stopFav") {
+    sortGps[k] = { lat: p.lat, lon: p.lon, acc: Math.round(p.accuracy || 0), t: Date.now() };
+    saveSortGps();
+    if (k === "addrFav") renderAddrFavs(); else renderStopFavs();
+  }
+}
+function gpsFollowTick() {   // laeuft bei jedem GPS-Fix (onPos): grüne Knöpfe nachfuehren, verlassene pausieren
+  if (gpsState !== "on" || !myPos) return;
+  if (myPos.accuracy != null && myPos.accuracy > GPS_ACC_DIRECT_M) return;   // zu grob: nicht uebernehmen
+  const now = Date.now();
+  let changed = false;
+  for (const k of Object.keys(gpsFollow)) {
+    const f = gpsFollow[k];
+    if (!gpsFollowLive(k)) { delete gpsFollow[k]; changed = true; continue; }   // Kontext verlassen: Knopf wird gelb
+    if (k === "addr" && !(addrPos && addrPos.gps)) { delete gpsFollow[k]; changed = true; continue; }   // gefundene Adresse aktiv
+    if (k !== "addr" && k.indexOf("bk:") !== 0 && !gpsFollowStoredOf(k)) { delete gpsFollow[k]; changed = true; continue; }   // Feld geleert
+    if (now - (f.ts || 0) < GPS_FOLLOW_MS) continue;
+    if (f.lat != null && dist(f, myPos) <= GPS_FOLLOW_M) continue;   // kaum bewegt
+    f.ts = now; f.lat = myPos.lat; f.lon = myPos.lon;
+    gpsFollowAdopt(k, myPos);
+  }
+  if (changed) updateGpsBtns(true);
+}
 // Farben der GPS-Knöpfe (Adressfeld, Haltestellenfeld, Reiter-Kopfzeile) neu
 // bewerten; renderPanels zieht den Kopfzeilen-Knopf nach (diff-guarded).
 let gpsBtnSig = "init";
 function updateGpsBtns(force) {
-  const sAddr = gpsLocalBtnState(addrPos && addrPos.gps ? addrPos : null);
-  const sStop = gpsLocalBtnState(stopGpsPos);
-  const sTab = currentStop ? gpsBtnState(tabGps[currentStop.shortName] || depGps || null) : "";
+  const sAddr = gpsState === "searching" ? "busy"
+    : (addrPos && !addrPos.gps && gpsState !== "off") ? "stale"   // v1.6.77: gefundene Adresse aktiv: gelb = pausiert, Druck kehrt zum GPS zurueck
+    : gpsLocalBtnState(addrPos && addrPos.gps ? addrPos : null, "addr");
+  const sStop = gpsLocalBtnState(stopGpsPos, "stops");
+  const sTab = currentStop ? gpsLocalBtnState(tabGps[currentStop.shortName] || depGps || null, "dephead:" + currentStop.shortName) : "";
   const sig = sAddr + "|" + sStop + "|" + sTab + "|" + routePickGpsState("start") + "|" + routePickGpsState("dest");
   if (!force && sig === gpsBtnSig) return;
   gpsBtnSig = sig;
@@ -1717,7 +1814,7 @@ function updateGpsBtns(force) {
   // GPS-Knoepfe im Route-Dialog (Start/Ziel) nachziehen, falls er offen ist
   document.querySelectorAll("[data-rtgps]").forEach(b => {
     const g = routeSel[b.dataset.rtgps];
-    b.className = "achip rtgps" + gpsBtnCls(gpsLocalBtnState(g && g.gps ? g : null));
+    b.className = "achip rtgps" + gpsBtnCls(gpsLocalBtnState(g && g.gps ? g : null, "route:" + b.dataset.rtgps));
   });
   if (routePickRefreshFn) routePickRefreshFn();   // offener Start-/Ziel-Auswahl-Dialog: Chip + Liste nachziehen
   if (bkGpsBtnRefreshFn) bkGpsBtnRefreshFn();   // v1.4.12: offener MM-Routing-Dialog: GPS-Knöpfe nachziehen
@@ -1727,7 +1824,7 @@ function updateGpsBtns(force) {
 function setStopGpsPos(p) {
   stopGpsPos = p;
   try { localStorage.setItem("kvg-stopgps", p ? JSON.stringify(p) : "null"); } catch (e) {}
-  document.getElementById("gpsGoBtn").className = "gpsbtn" + gpsBtnCls(gpsLocalBtnState(stopGpsPos));
+  document.getElementById("gpsGoBtn").className = "gpsbtn" + gpsBtnCls(gpsLocalBtnState(stopGpsPos, "stops"));
   sortStops();   // Grundsortierung (GPS-Entfernung oder alphabetisch) nachziehen
   if (!sugBox.hidden && !search.value.trim()) updateSuggestions();
 }
@@ -1782,12 +1879,12 @@ function gpsAdoptForList(kind, p) {
 // v1.4.12: GPS-Uebernahme fuer das Micromobility Routing (Start-/Ziel-Knopf des
 // offenen Bike-Dialogs): bk:start / bk:dest laufen ueber die Registrierung des
 // Dialogs; die anderen Ziele (route, addr, stops, Favoriten) bleiben unberuehrt.
-function bkGpsFieldAdopt(field, p) {
+function bkGpsFieldAdopt(field, p, quiet) {   // v1.6.77: quiet = laufende Follow-Uebernahme ohne Hinweis
   if (!bkGpsAdoptFn || !document.getElementById("bikeDlg")) {
     setLocNote("Der Micromobility-Routing-Dialog ist inzwischen geschlossen, die GPS-Position wurde dort nicht mehr übernommen.");
     return;
   }
-  bkGpsAdoptFn(field, p);
+  bkGpsAdoptFn(field, p, quiet);
 }
 function gpsAdoptDispatch(p) {
   if (gpsTakeTarget.indexOf("bk:") === 0) { bkGpsFieldAdopt(gpsTakeTarget.slice(3), p); return; }
@@ -1830,35 +1927,24 @@ function gpsTakeOverFor(kind) {
 // Start-/Ziel-Auswahl) NUR die Übernahme dieses Feldes beenden – sonst GPS ganz
 // ausschalten; blau pulsierend = Suche läuft, Klick wird ignoriert.
 function gpsBtnClick(kind, stored) {
-  // feld-lokale Knöpfe bewerten ihren Zustand wie ihre Anzeige: ohne gespeicherte
-  // Position grau statt grün, damit "aus" wirklich nur die Übernahme meint.
-  const st = (kind === "stops" || kind === "addr" || kind === "route") ? gpsLocalBtnState(stored) : gpsBtnState(stored);
+  // v1.6.77 (Timo-Wunsch 30.11.2026): EINheitliche Semantik fuer alle feld-
+  // lokalen GPS-Knöpfe (Adressfeld, Haltestellen-Suchfeld, Reiter-Kopfzeile,
+  // Route-Dialog, Start-/Ziel-Auswahl, MM-Dialog, Favoritenlisten):
+  // gruen = die aktuelle Position wird REGELMAESSIG in dieses Feld nach-
+  // gefuehrt; Druck pausiert (gelb), die gespeicherte Position bleibt stehen.
+  // gelb = pausiert/eingefroren; Druck uebernimmt frisch und stellt das
+  // regelmaessige Nachfuehren wieder an (gruen). grau = Position uebernehmen
+  // (Dialog nur bei schlechter Ortung), danach laeuft das Nachfuehren mit.
+  // blau pulsierend = Suche laeuft, Klick wird ignoriert.
+  const fk = gpsFollowKeyOf(kind);
+  const st = (kind === "stops" || kind === "addr" || kind === "route" || kind === "dephead") ? gpsLocalBtnState(stored, fk) : gpsBtnState(stored);
   if (st === "busy") return;
-  if (st === "ok") {
-    if (kind === "stops") {
-      setStopGpsPos(null);
-      setLocNote("GPS-Übernahme für die Haltestellensuche beendet – die Liste sortiert wieder alphabetisch. Das GPS selbst bleibt an.");
-      return;
-    }
-    if (kind === "addr") {
-      clearAddr(false);
-      setLocNote("GPS-Übernahme für das Adressfeld beendet – das GPS selbst bleibt an.");
-      return;
-    }
-    if (kind === "route") {
-      const w = gpsTakeWhich;
-      routeSel[w] = null;
-      routeAbg[w] = null;
-      const d = document.getElementById("routeDlg");
-      if (d) d.innerHTML = routeDlgHTML();
-      updateGpsBtns(true);
-      setLocNote("GPS-Position als " + (w === "start" ? "Start" : "Ziel") + " entfernt – im Dialog neu wählen. Das GPS selbst bleibt an.");
-      return;
-    }
-    gpsStop();
-    setLocNote("GPS ausgeschaltet – die GPS-Knöpfe sind wieder grau; ein erneuter Druck ortet neu.");
+  if (st === "ok") {   // gruen: Follow pausieren, Position bleibt eingefroren stehen
+    gpsFollowOff(fk);
+    setLocNote("GPS-Übernahme pausiert (Knopf gelb): Die gespeicherte Position bleibt stehen. Erneuter Druck übernimmt frisch und führt die Position wieder laufend nach.");
     return;
   }
+  gpsFollowOn(fk, myPos);   // gelb oder grau: (wieder) anstellen, Adoption laeuft gleich mit
   if (st === "stale") { gpsSilentRefresh(kind); return; }
   if (kind === "stops") { gpsTakeTarget = "stops"; gpsTakeOver(); return; }   // wie bisher: Übernahme für die Haltestellensuche
   gpsTakeOverFor(kind);
@@ -1883,7 +1969,7 @@ function gpsSilentRefresh(kind) {
 // bis der GPS-Knopf der Kopfzeile sie per Klick aktualisiert. Die alte globale
 // depGps-Position gilt weiter als geerbter Ursprung für Reiter ohne eigene.
 let depGpsTargetSn = null;   // Reiter, für den die laufende GPS-Übernahme gilt
-function depGpsToggle() {   // GPS-Knopf der Kopfzeile: grau = Position DIESES Reiters übernehmen, gelb = neu orten, grün = GPS aus
+function depGpsToggle() {   // GPS-Knopf der Kopfzeile: grau = Position DIESES Reiters übernehmen, grün = laufend nachführen, Druck pausiert (gelb), gelb = frisch übernehmen und wieder laufend nachführen
   depGpsTargetSn = currentStop ? currentStop.shortName : null;
   const own = (depGpsTargetSn && tabGps[depGpsTargetSn]) || depGps || null;
   gpsBtnClick("dephead", own);
@@ -3014,7 +3100,7 @@ document.addEventListener("keydown", e => {
 addrFavPanel.addEventListener("click", e => {
   e.stopPropagation();
   if (e.target.closest(".ricon")) return;   
-  if (e.target.closest("#addrFavGps")) { gpsTakeOverFor("addrFav"); return; }
+  if (e.target.closest("#addrFavGps")) { gpsFollowOn("addrFav", myPos); gpsTakeOverFor("addrFav"); return; }   // v1.6.77: gruen laeuft laufend nach, solange die Liste offen ist
   if (e.target.closest("#addrFavGpsClr")) {
     sortGps.addrFav = null;
     saveSortGps();
@@ -4035,6 +4121,18 @@ function saveActiveTab() {
   // currentTrip hängt an currentBus.trip – beides bleibt dadurch im Reiter gesichert
 }
 function activateTab(i, refetch) {
+  // v1.6.77 (Timo-Wunsch 30.11.2026): Der Nutzer verlaesst die Suchfelder
+  // oben: Gewaehlte Station heisst, das Haltestellen-Suchfeld muss die Position
+  // nicht weiter regelmaessig nachfuehren (Knopf wird gelb, Position bleibt
+  // eingefroren), und Reiter-Follows anderer Stationen pausieren genauso.
+  if (typeof gpsFollow === "object") {
+    let dropped = false;
+    const snNew = tabs[i] && tabs[i].sn;
+    for (const k of Object.keys(gpsFollow)) {
+      if (k === "stops" || (k.indexOf("dephead:") === 0 && k !== "dephead:" + snNew)) { delete gpsFollow[k]; dropped = true; }
+    }
+    if (dropped) updateGpsBtns(true);
+  }
   saveActiveTab();
   activeTab = i;
   routeTabActive = false;
@@ -4344,19 +4442,15 @@ function walkOrigin(sn) {
 // GPS-Knopf der „Abfahrten:“-Kopfzeile (gilt für genau diesen Reiter)
 function tabGpsBtnHTML(sn) {
   const own = (sn && tabGps[sn]) || depGps || null;   // GPS-Ursprung dieses Reiters (eigene oder geerbte Position)
-  const st = gpsBtnState(own);
-  // gpsBtnState(null) liefert bei eingeschaltetem GPS "ok": Der Reiter hat
-  // keine eigene/geerbte Position, die Fußwege laufen dann über die globale
-  // Position. own.acc würde in diesem Fall crashen und das ganze Stations-
-  // Panel mitreißen („nur der Reitertitel, kein Inhalt bei aktivem GPS“)
-  const accPos = own || getPos();   // tatsächlich genutzte Position (eigenen oder globale)
+  const st = gpsLocalBtnState(own, "dephead:" + sn);   // v1.6.77: gruen = regelmaessiges Nachfuehren, gelb = pausiert/eingefroren
+  const accPos = own || getPos();   // tatsächlich genutzte Position (eigene oder globale)
   const title = st === "off"
-    ? "GPS ist aus – Klick schaltet die Ortung ein und übernimmt die Position für diesen Reiter"
+    ? "GPS-Position für die Fußwege dieses Reiters übernehmen – der Knopf wird grün und führt die Position laufend nach"
     : st === "busy"
       ? "GPS-Suche läuft …"
       : st === "stale"
-        ? "Aktuelle Ortung liegt mehr als 200 m von der gespeicherten Position entfernt – Klick: neu orten ohne Dialog"
-        : "GPS an (±" + Math.round((accPos && accPos.acc) || 0) + " m) für die Fußwege dieses Reiters – Klick schaltet das GPS aus";
+        ? "GPS-Übernahme pausiert (Position bleibt stehen) – Klick übernimmt frisch und führt laufend nach"
+        : "GPS-Übernahme läuft (±" + Math.round((accPos && accPos.acc) || 0) + " m): Die Position wird laufend für die Fußwege dieses Reiters nachgeführt – Klick pausiert (gelb)";
   return '<button class="gpsbtn' + gpsBtnCls(st) + '" data-depgps="1" title="' + title + '">GPS</button>';
 }
 // v1.6.36: Stations-Panel-Inhalt setzen - tippt der Nutzer gerade in die Zeit-
@@ -6303,7 +6397,7 @@ function pkgMsgEnsure() {
       '<button class="pkgmsgx" title="Fenster schließen (Alarme bleiben gestellt; auch Klick daneben oder Wischen)">✕</button></div>' +
       '<div class="pkgmsgbody"></div>';
     el.addEventListener("click", e => {
-      if (e.target.closest(".pkgmsgx")) { el.hidden = true; el.dataset.hide = "1"; return; }   // v1.6.42: weggeklickt bleibt weg bis zum naechsten Ausloesen
+      if (e.target.closest(".pkgmsgx")) { el.hidden = true; el.dataset.hide = "1"; delete el.dataset.open; return; }   // v1.6.42: weggeklickt bleibt weg bis zum naechsten Ausloesen; v1.6.77: open-Flag mit weg
       // v1.6.42 (Timo-Wunsch 26.11.2026): ↻ je Alarm - sofortige Live-Pruefung
       // dieser einen Verbindung (5-s-Sperre gegen Doppelklicks wie refetchGateOk)
       const rfs = e.target.closest("[data-pkgr]");
@@ -6421,8 +6515,12 @@ function pkgMsgUpdate() {
   // erscheint NICHT mehr generell zum Programmstart, sobald irgendein
   // Alarm gespeichert ist - es bleibt zu, bis mindestens ein AKTIVER Alarm
   // existiert (nicht pausiert UND mindestens ein Wochentag angehakt).
-  if (!el.dataset.hide) el.hidden = el.dataset.force ? false :
-    !packAlarms.some(x => x.msgWin !== false && !x.paused && (x.on || []).some(b => b));
+  // v1.6.77 (Timo-Wunsch 30.11.2026): Das Fenster oeffnet sich NICHT mehr zum
+  // Programmstart, auch nicht bei aktiven Alarmen. Es erscheint nur noch, wenn
+  // ein Alarm neu ausloest (firePack setzt dataset.open) oder die Android-
+  // Nachricht es aufstoesst (dataset.force). Die Haken-Regel (v1.6.42) tritt
+  // dahinter zurueck, 🐿️-Symbol und Ausklappliste zeigen den Stand jederzeit.
+  if (!el.dataset.hide) el.hidden = el.dataset.force ? false : !el.dataset.open;
   // v1.6.49: dataset.force setzt der Benachrichtigungs-Tap (kvgGotoTab
   // "eichhoernchen") - das Fenster bleibt dann offen, bis es per ✕ zugemacht
   // wird (hide-Flag) oder ein Alarm neu ausloest (firePack raeumt auf).
@@ -6437,7 +6535,7 @@ function pkgMsgUpdate() {
 function firePack(a, txt) {
   const aKey = a.id;
   packMsgSet(a, "🐿️ " + txt);   // v1.6.52: Eichhörnchen vorn
-  const fw = pkgMsgEnsure(); fw.hidden = false; delete fw.dataset.hide;   // Popup NUR beim neu ausgeloeesten Alarm; Haken-Regel (v1.6.42) tritt dahinter zurueck
+  const fw = pkgMsgEnsure(); fw.hidden = false; fw.dataset.open = "1"; delete fw.dataset.hide;   // Popup NUR beim neu ausgeloeesten Alarm (v1.6.77: open-Flag haelt das Fenster auf, pkgMsgUpdate schliesst es nicht mehr)
   if (a.paused) {   // v1.6.57: pausierte Alarme zeigen, läuten aber nicht
     setLocNote("🐿️ Eichhörnchen-Alarm pausiert (läutet nicht): Linie " + a.line + " an " + (a.name || a.sn) + " – " + txt);
     return;
@@ -8306,7 +8404,7 @@ window.kvgGotoTab = function (sn) {
     // per ✕ zugemacht wurde (Haken-Regel/versteckt wird rueckgaengig gemacht).
     if (sn === "eichhoernchen") {
       const fw = pkgMsgEnsure();
-      fw.hidden = false; delete fw.dataset.hide; fw.dataset.force = "1";
+      fw.hidden = false; fw.dataset.open = "1"; delete fw.dataset.hide; fw.dataset.force = "1";
       setLocNote("🐿️ Eichhörnchen-Alarm-Fenster geöffnet (aus der Android-Benachrichtigung).");
       return "ok";
     }
@@ -8947,7 +9045,7 @@ document.addEventListener("keydown", e => {
 stopFavPanel.addEventListener("click", e => {
   e.stopPropagation();
   if (e.target.closest(".ricon")) return;   // Route-Icon: nur Routing-Link oeffnen
-  if (e.target.closest("#stopFavGps")) { gpsTakeOverFor("stopFav"); return; }
+  if (e.target.closest("#stopFavGps")) { gpsFollowOn("stopFav", myPos); gpsTakeOverFor("stopFav"); return; }   // v1.6.77: gruen laeuft laufend nach, solange die Liste offen ist
   if (e.target.closest("#stopFavGpsClr")) {
     sortGps.stopFav = null;
     saveSortGps();
@@ -16877,7 +16975,7 @@ h += sec("🚏 Zweig 1: Stationen – was fährt bei mir?");
   h += P("<b>📱 App-Kompatibilität – wie alt darf die Android-App sein?</b> Die Seite kennt für jede App-Funktion (Vibration, native Wecker, Läut-Übernahme, Wecker-Benachrichtigungen, System-Hinweise, Geofence-Wecker, App-Menü, Update-Suche, App-Versionsanzeige, Wecker-Knöpfe) die App-Version, in der sie eingeführt wurde, prüft beim Start, ob die installierte App alles mitbringt, und warnt einmalig mit „⚠️ App-Update empfohlen“ inklusive der genauen Version, ab der es die fehlende Funktion gibt. Läuft die Seite im Browser, entfällt die Prüfung. Im Über-Abschnitt unten stehen App- und Service-Version direkt nebeneinander („App v1.2.32 (78) / Service v1.3.2“), Service = die geladene HTML-Seite, mit dem ausdrücklichen Test, ob die App zum geladenen Service passt, samt Mindest- und empfohlener Version. Zwei Knöpfe trennen dort die Update-Arten: „🔃 Service Update suchen“ (der obere grüne Knopf) sucht nach einer neueren Web-Version der Seite; „⬇ App Update suchen“ (der grüne Knopf darunter) erscheint nur, wenn der geladene Service eine neuere App-Datei verlangt, und führt zum cslk.apk-Download. Diese Web-Version benötigt mindestens <b>App v1.1.6 (versionCode 30)</b>, empfohlen <b>v1.2.17 (versionCode 63)</b>, weil erst dort Hintergrund-Geofencing zuverlässig freigegeben ist; an der Brücke zwischen App und Seite hat sich seit v1.2.17 nichts mehr geändert – alles von v1.2.18 bis heute ist reine Web-Technik und läuft unverändert auch auf älteren APKs.");
   h += P("<b>🐞 Support / Bugreport:</b> Der Knopf im Fuß zwischen „⇅ Export/Import“ und „Impressum“ bereitet eine E-Mail an support@pixcaelium.de über dein installiertes E-Mail-Programm vor (Betreff „Bugreport CitySurfer v…“). Im Dialog davor beschreibst du das Problem in einem Textfeld, bestätigst bewusst, dass App-Daten mitgesendet werden, und wählst per Checkbox aus, was als Text in die E-Mail wandert: Adresssuche, Stationssuche, die geöffneten Route-, Stations- und MM-Reiter samt Unter-Reitern (mit allen Fahrplänen und Zeiten, MM-Reiter mit Abholstation, Abholrad, Rückgabe, Ziel und geplanter Ankunft je übernommener Route), Adress- und Stations-Favoriten oder alles gemeinsam. Von jeder Reiter-Art werden alle zurzeit offenen Reiter vorausgewählt angehakt mitgeschickt, der Haken ist je Reiter einzeln entfernbar. Die E-Mail öffnet sich ungesendet, im E-Mail-Programm bleibt vor dem Absenden jede Zeile ansehbar, kürzbar und löschbar. Öffnet sich in der Android-App keine E-Mail, ist die installierte App zu alt, um mailto:-Links ans E-Mail-Programm weiterzureichen: dann die App über cslk.apk aktualisieren.");
   h += sec("📜 Versions-Historie: Feature-Liste je Version");
-  h += P("Kompakte Feature-Liste je Version, neueste zuerst (Stand v1.6.76). Was die Funktionen bedeuten, steht in den Abschnitten oben.<br><b>v1.6.76</b>: Strahl-Pflege in beiden Fahrtverlaeufen: Der GPS-Prognosestrahl baute sich alle paar Sekunden neu auf, weil die Panels ihr HTML bei jedem Countdown-Tick komplett neu bauen und der frische Strahl bei Hoehe 0 startete und per Sekunden-Transition neu hochwuchs; der zuletzt gemessene Strahl-Stand wird jetzt direkt ins HTML mitgegeben (Einzelfahrtverlauf und Route mit allen Abschnitts-Fuellungen), der Strahl steht also beim Neuaufbau sofort und laeuft danach weich weiter. Der Strahl im Einzelfahrtverlauf laeuft jetzt exakt mittig durch die Stationskreise (ein Pixel nach rechts gerueckt). Der gefuellte Leuchtpunkt am Strahl-Ende ist in BEIDEN Fahrtverlaeufen entfernt (Timo-Wunsch: nur der Strahl), die Stationskreise aktivieren sich weiterhin stationssynchron.<br><b>v1.6.75</b>: Zwei Reparaturen am Stationsreiter: Das Antippen einer Abfahrtszeile oeffnet jetzt UEBERALL auf der Zeile den ganzen Reiter inklusive Einzelfahrtverlauf, auch auf den gelben Countdown-Minuten, den Stegen und der Plattform (bisher oeffnete nur die Liniennummer und der Richtungstext den Verlauf, der Rest der Zeile nur die Stationsansicht). Der blaue GPS-Prognosestrahl mit Leuchtpunkt erscheint jetzt auch im Einzelfahrtverlauf: Strahl und Punkt waren seit ihrer Einführung unsichtbar, weil das Einblenden per leerem Inline-Stil geschah, den die CSS-Grundregel (display: none) einfach wieder ueberdeckte; dieselbe Ursache betraf den wandernden Punkt in der gewaehlten Route und die durchgehende Routen-Linie, alle zeigen sich jetzt wieder (Strahl-Spitze wie im Gesamtfahrtverlauf als Maximum aus GPS-Projektion und Zeit-Fortschritt).<br><b>v1.6.74</b>: Frühere-Blättern direkt an der Liste: ⬆️ Frühere ⬆️ sucht rückwärts die Verbindungen, die sich DIREKT an die früheste vorhandene anschließen (je Klick die nächsten 5, vorne einsortiert), statt wie bisher den ganzen Fahrplan von Tagesbeginn herauf zu holen, wodurch 900 bis 1000 Minuten alte Verbindungen die Liste fluteten; der Suchsprung passt sich automatisch an (nach jedem Klick wird die 5er-Spanne nachgemessen, in Lücken wächst er schrittweise bis 240 Minuten); Spätere-Blättern bleibt unverändert.<br><b>v1.6.73</b>: Bester Einstieg, zweite Regel: Nicht nur ein späterer Aufbruch (mindestens 2 min, Regel aus v1.6.72) wechselt den Einstieg, sondern auch ein mindestens 2 min kürzerer Fußweg, solange der Aufbruch dabei nicht früher rutscht: schneller an der Haltestelle sein ist bei gleicher Fahrt und gleicher Ankunft allein schon besser. Die Karte nennt den Grund ehrlich („3 min kürzerer Fußweg“ bzw. „Aufbruch 5 min später“); Halte, die den Aufbruch nach vorn ziehen würden, werden nie gewählt.<br><b>v1.6.72</b>: Bester Einstieg: Bei Verbindungen mit Start-Zubringer schaut die App sich jetzt den ganzen Lauf der ersten Fahrt an und steigt in derselben Fahrt an dem Halt ein, an dem der Aufbruch am spätesten möglich ist (Abfahrt am Halt minus echtem Fußweg, OSRM-gemessen), auch wenn das bedeutet, dem Bus an einer früheren Haltestelle entgegen- oder ihm vorauslaufen (Beispiel Bericht Suchsdorf Butten 2: NAH.SH plante den Einstieg an Lohmkoppel, obwohl An der Au genauso schnell erreichbar gewesen wäre). Es entsteht keine zweite Karte derselben Linie, die bestehende Karte wechselt in place auf den besten Einstieg, Ankunft und weiterer Verlauf bleiben unverändert, Aufbruch und Dauer verschieben sich ehrlich (ab 2 Minuten Gewinn; Kandidaten bis 1200 m Luftlinie, Echtzeit-Abfahrt vor Planzeit).<br><b>v1.6.71</b>: Ehrliches „Nicht erreichbar“: Die Erreichbarkeit bewertet jetzt den spätesten Aufbruch INKLUSIVE der führenden Fuß-, Rad- und Roller-Wege vor der ersten Fahrt; eine Fahrt, die bald abfährt, aber deren Zubringer zu Fuß nicht mehr zu schaffen ist, gilt deshalb als nicht erreichbar (vorher zählte allein die Abfahrtszeit der ersten Fahrt, solche Verbindungen galten fälschlich als schaffbar). „Zeige nicht erreichbare“ blendet nur frisch Verpasstes ein (bis zu 3 Stunden hinter jetzt, beim Frühere-Blättern bis zum Blätterrand erweitert); uralte zurückgeblätterte Treffer erscheinen nicht mehr als absurde Fern-Verbindungen. ⬆️ Frühere ⬆️ schaltet die nicht mehr Erreichbaren beim Blick in die Vergangenheit automatisch mit an, in die Zukunft blickend bleibt alles wie bisher.<br><b>v1.6.70</b>: Reparatur des Verbindungsklicks: Das Antippen einer Verbindungskarte öffnete den Unter-Reiter mit dem Gesamtfahrtverlauf nicht mehr, die Karte reagierte gar nicht (betroffene Verbindungen: alle). Ursache war eine ungünstige Deklarationsreihenfolge im Rendern des Unter-Reiters: Die Variable für die verspätungsbereinigte Aufbruchszeit wurde in der Kopfzeile benutzt, aber erst weiter unten im selben Block deklariert, das brach das Rendern mit einem Referenzfehler ab; die Berechnung steht jetzt vor der ersten Benutzung. Nebenbei behoben: In den Verbindungskarten der Ergebnisliste stand der Zielname der Linie doppelt hintereinander.<br><b>v1.6.69</b>: Reparatur des Bahnhöfe-Routers bei Adress-Starts: Die Schienen-Verbindungen zwischen den zum Start und Ziel nächstgelegenen NAH.SH-Bahnhöfen starteten scheinbar direkt am Bahnhof, ohne Zubringer vom echten Start weg (Bericht Botanischer Garten: Die Verbindung lief ab Bahnhof Suchsdorf, rund 1,4 km entfernt, ohne Fußweg dorthin, und wirkte als schnellste Option, deren Zug angeblich in wenigen Minuten erreichbar war). Die App stellt jetzt symmetrisch zur Ziel-Anbindung einen echten Start-Zubringer voran (OSRM-Fußweg, sonst Luftlinie ×1,3), verschiebt Aufbruch und Dauer entsprechend und lässt die ehrliche Verbindung in die gemeinsame Sortierung; ist der Start selbst eine Station oder steht er praktisch am Bahnhof, bleibt alles wie bisher.<br><b>v1.6.68</b>: Der Favoritenstern steht in der Kopfzeile des Stationsreiters bei ALLEN Stationen, auch bei Fern-Stationen wie Hamburg Hbf (bis v1.6.67 nahm dort der Live-Dienst-Chip seinen Platz ein, der Stern fehlte deshalb); der Live-Dienst-Chip bleibt bei Fern-Stationen stehen und der Stern sitzt direkt daneben vor dem 🐿️-Knopf, das Antippen nimmt die Fern-Station wie jede Kieler Haltestelle in die Haltestellenfavoriten auf; die Fern-Treffer der Stationssuche tragen jetzt ebenfalls den Stern, und die Favoritenliste zeigt Fern-Favoriten mit Namen, Entfernung und Karten-Icon und öffnet sie als eigenen Reiter.<br><b>v1.6.67</b>: Der 🐿️-Knopf des Eichhörnchen-Alarms sitzt wieder in der KOPFZEILE des Stationsreiters (der Knopf der v1.6.62 bis v1.6.66 im Einzelfahrtverlauf saß, ist dort entfernt): Das Antippen bietet die Auswahl der im Stationsreiter angezeigten Abfahrten (auch die per Datum und Uhrzeit genau ausgewählten), und die gewählte Verbindung übernimmt Linie, Richtung und Abfahrtszeit. Der Datum-/Uhrzeit-Anker des Reiters wandert mit in den Dialog. Die Datum-/Uhrzeit-Zeile des Dialogs nutzt jetzt die Mechanik des Stationsreiters: aktiver „Jetzt“-Knopf, Felder normalerweise ausgeblendet, Abwählen zeigt sie voreingestellt auf heute und die laufende Uhrzeit, das Datum wählt und haekt den Wochentag an, die Uhrzeit setzt die Verbindung dieses Tages auf die nächstliegende Abfahrt, und erneutes Aktivieren von Jetzt (oder beide Felder leeren) stellt wieder auf jetzt um; der Uebernehmen-Knopf der v1.6.64 entfiel, Aenderungen greifen direkt.<br><b>v1.6.66</b>: Reparatur der Echtzeit-Zuordnung im Fahrtverlauf der Kieler Busse: Fährt der eigene Bus an einer Haltestelle ab, liefert die KVG-Tafel dort „sofort“ statt Minuten, und kurz danach verschwindet die eigene Fahrt ganz aus dem Board der Station. Die Soll-Zeit-Abfrage fand die eigene Fahrt dann nicht mehr und ordnete der Station über den Fallback die Planzeit der nächsten Fahrt derselben Linie zu, was eine Fantasie-Anzeige von Minuten „zu früh“ erzeugte (Bericht Linie 61 an der Haltestelle Schneiderkamp: Sprung von +4 auf 18 Minuten zu früh, weil die nächste 61 mit 20:57 zugeordnet wurde, während die Nachbarstationen korrekt +4 blieben). Jetzt behält jede Station ihre einmal ermittelte Soll-Zeit unverändert, solange das Board die eigene Fahrt nicht mehr exakt bestätigt; ein „sofort“-Resteintrag der eigenen Fahrt ohne Sollzeit gilt nicht mehr als Treffer, und der Fallback greift nur noch bei Stationen ohne bekannte Sollzeit. Der ⏱-Laufweiten-Hinweis nennt nicht mehr die entfallenen DB/ÖPNV-Knöpfe.<br><b>v1.6.65</b>: Oben in der Stationssuche stehen statt vier Filter-Knöpfen nur noch zwei: Die Quellen-Knöpfe 🚆 DB und 🚌 ÖPNV sind entfallen (Bahnhof- und Bus-Haltestellen stehen immer in der Trefferliste), übrig bleiben der Verkehrsmittel-Filter 🚏 (Alle/Züge/Busse/Fernbusse) und der MM-Knopf als Einschalter für die Donkey-Leihstationen, standardmäßig aus. Im Stationsreiter sind die Felder für Datum und Uhrzeit normalerweise ausgeblendet: Der aktive „Jetzt“-Knopf gilt, und erst sein Abwählen zeigt die Felder auf heute und die laufende Uhrzeit voreingestellt; erneutes Aktivieren blendet sie wieder aus und gilt das aktualisierte jetzt. Dahinter steht in beiden Fällen der ↻-Knopf, Standard ist immer Jetzt.<br><b>v1.6.64</b>: Das 🐿️-Nachrichtenfenster erscheint nicht mehr generell zum Programmstart, sobald irgendein Alarm gespeichert ist, sondern nur, wenn mindestens ein AKTIVER Alarm existiert (nicht pausiert und mindestens ein Wochentag angehakt). Der 🐿️-Dialog hat wieder eine eigene Datum- und Uhrzeit-Wahl (Zeile zwischen den Katalog-Chips und dem Fahrplan): Das Datum wählt und haekt den Wochentag an, die Uhrzeit setzt die Verbindung dieses Tages auf die Abfahrt, die der gewählten Zeit am nächsten liegt; leer eingestellt bleibt die Zeile ohne Wirkung, Tage ohne Abfahrt bleiben ausgegraut.<br><b>v1.6.63</b>: Reparatur des 🐿️-Knopfes im Einzelfahrtverlauf: Der v1.6.62-Knopf war OHNE FUNKTION, weil sein Klick-Handler im Listener des Stations-Panels saß, der Einzelfahrtverlauf mit dem Knopf aber im Bus-Panel gerendert wird; der Handler liegt jetzt im Bus-Panel-Listener direkt neben der Wecker-Glocke des Fahrtverlaufs, das Antippen öffnet den Dialog mit der angezeigten Abfahrt wie vorgesehen.<br><b>v1.6.62</b>: Der 🐿️-Knopf des Eichhörnchen-Alarms sitzt jetzt NUR im Einzelfahrtverlauf (Knopfzeile des Fahrtverlaufs im Stationsreiter, hinter der Wecker-Glocke), nicht mehr in der Kopfzeile des Stationsreiters: Das Antippen übernimmt die dort angezeigte Abfahrt an der Station direkt (Linie, Richtung, Abfahrtszeit), ganz ohne Verbindungsauswahl im Dialog. Der Wochenfahrplan Mo bis So war teils sehr langsam, weil alle 7 Tage je Quelle hintereinander abgefragt wurden (an starken Haltestellen blätterte jeder Tag das Board stückweise, an der langsamen delfirouting-Quelle addierten sich 7 Einzelzeitnahmen); die 7 Tage einer Quelle laufen jetzt PARALLEL, nur die Katalog-Quellen bleiben hintereinander. Fährt die Linie an der Station an einem Wochentag gar nicht, bleibt der Dialog trotzdem offen und frei bedienbar: Nur die Tages-Checkbox dieses Tages ist ausgegraut und gesperrt („keine Abfahrt“), die anderen Tage funktionieren normal. Gefunden und repariert war dabei ein echter Absturz der Fahrplanladung: Die Uhrzeit-Auswahl lieferte für einen Tag ohne Abfahrt statt eines Index den Wert null, und null ist in JavaScript größer-gleich null, sodass das Laden mit der irreführenden Meldung „Fahrplanabfrage fehlgeschlagen (Netzwerk?)“ abbrach, sobald die Linie an einem Wochentag gar nicht fuhr.<br><b>v1.6.61</b>: Reparatur des Eichhörnchen-Fehlalarms (Beispiel Linie 61 Unikliniken 18:08): Jede Echtzeit-Quelle liefert Echtzeit erst ab einem gemessenen Vorlauf vor der Abfahrt (nah.sh ab rund 90 Minuten, lückenhaft; DELFI-Pool von delfirouting ab rund 100 Minuten), deshalb laufen Ausfall- und Abweichungsprüfungen auf Basis des Fehlens einer Abfahrt je Quelle frühestens ab ihrem Vorlauf, davor steht ein transparenter Hinweis im 🐿️-Fenster; melden die Fahrplan-Kataloge der Quellen verschiedene Fahrten (Katalog-Abweichung, im Beispiel lief der 61er um 18:08 nach Suchsdorf nur bei DELFI, bei nah.sh lief die Richtung später), bestätigt die eine Quelle die Fahrt per Echtzeit und die andere ihr Fehlen, löst das KEINEN Alarm mehr aus, sondern nur eine ℹ-zeile im 🐿️-Fenster mit der Bestätigung der anderen Quelle; die gemessenen Echtzeit-Vorläufe stehen jetzt transparent in den Datenquellen (DELFI- und nah.sh-Absatz) und in den Katalog-Chips des 🐿️-Dialogs. Im 🐿️-Dialog entfiel das dritte Eichhörnchen der Unterzeile (es sammelt und prüft Abfahrten!). Die Android-Nachricht der 🐿️-Alarme trennt die Einträge mit einer Leerzeile und bricht den Text um (scrollbar, jeder Alarm bleibt lesbar).<br><b>v1.6.60</b>: Verkehrsmittel-Filter der Abfahrtslisten: An starken Stationen wie Hamburg Hbf laufen Züge, S-/U-Bahn, Stadtbusse und Fernbusse in einem Board durcheinander; zwei neue Knöpfe (🚏 in der Stationssuche und in der Datum-/Zeit-Zeile des Stationsreiters, auch in Fern-Stations-Reitern) wechseln per Antippen zwischen Alle (Standard), Züge (ICE, IC/EC/RJ, RE, RB), Busse (Stadtbus, Tram, S- und U-Bahn, Schiffe) und Fernbusse (Fernreisezüge, z. B. FLX); die Zuordnung kommt aus der Produkt-Klasse der Quelle (HAFAS-cls, VBB-Produkt), sonst entscheidet der Linienname; der Filter ist rein darstellerisch, Alarm-Prüfungen und gestellte Alarme bleiben unberührt, und er reist im Zustand-Export mit. Befund: NAH.SH kennt getrennte Stationen für Züge (Hamburg Hbf), Stadtbus-Haltestellen und den Fernbus-ZOB (eigene Station Hamburg Hauptbahnhof/ZOB, rund 260 m östlich), aber das Abfahrts-Board einer Station mischt die Produktarten.<br><b>v1.6.59</b>: Die Textauswahl-Sperre von v1.6.58 ist jetzt MINIMAL: Markieren bleibt überall möglich (Seiteninhalte, Listen, Verläufe, Reiter, Nachrichtenfenster), unterbunden ist es nur noch in den Knöpfen und in den Inhalten der App-Dialoge, wo langes Drücken sonst in den Android-Text-Auswahlmodus führt; das Kontextmenü bleibt ebenfalls überall möglich außer in Knöpfen und Dialogen (der Reiter-Rechtsklick zum Umbenennen am Rechner funktioniert wieder wie vorher).<br><b>v1.6.58</b>: Die drei Tiere 🦉/🕊️/🐿️ im Alarm-Knopf der Hauptleiste sitzen weiter außen in der Glocke und sind größer dargestellt, die Symbole sind besser zu erkennen; kurzes Antippen des Alarm-Knopfs wechselt jetzt den Modus ALLER drei Alarm-Arten gleichzeitig (alles an, dann nur Vibration, dann komplett aus, dann wieder alles an), dabei wird nur die Signalisierung zeitweise beschränkt, die Freigaben der einzelnen Alarme bleiben unverändert, gestellte Alarme bleiben gestellt und das Nachrichtenfenster bleibt immer an; langes Drücken von Knöpfen (z. B. den Favoritenknöpfen) löst nie mehr den Android-Text-Auswahlmodus aus (Text-Markierung und Auswahlmenü unterbunden, Eingabefelder bleiben normal bedienbar).<br><b>v1.6.57</b>: Das 🦉-Nachrichtenfenster nennt hinter der Eule direkt „Eulen-Alarm:“ und listet darunter jeden Wecker mit seinem Typ und lebenden Werten: Abstands-Radius mit Reststrecke („Abstand: 250 m (noch 800 m)“) bei laufendem GPS, Zeit-Wecker mit Countdown, unter 3 Minuten mit Sekunden („noch 2:31“); je Eintrag stehen ein Pause-Zeichen (ausgegraut bei aktivem, farbig bei pausiertem Wecker) und ein Lösch-✗ direkt im Fenster. Alle drei Alarm-Arten lassen sich je Eintrag pausieren und wieder aktivieren, in den Ausklapplisten, den Nachrichtenfenstern und den Dialogen; pausierte Alarme läuten nicht, Prüfungen und Ziele bleiben gestellt (Zeit-Wecker werden nativ abgemeldet und beim Aktivieren neu geplant). Die Fenster der Taube und des Eichhörnchens heißen „🕊️ Tauben-Alarm“ und „🐿️ Eichhörnchen-Alarm“, alle Meldungen nennen den Namen direkt hinter dem Tier; Reparatur der Tauben-Meldung (Abbruch durch eine ungesetzte Uhrzeit-Variable). Eichhörnchen-Alarme und die Art-Freigaben reisen im Zustand-Export mit. Hintergrund-Ortung repariert: In der App läuft bei gestellten Distanz-Weckern ein Ortungsdienst mit aktivem GPS, der die Position in die Seite schiebt und die Annäherung (250 m/500 m) auch bei ausgeschaltetem Display erkennt, auch ohne „Bei allen Zeiten“-Freigabe des Standorts.<br><b>v1.6.56</b>: Der Alarm-Knopf der Hauptleiste ist jetzt kompakt wie die anderen Knöpfe: eine Glocke als große Line-Art mit den drei Tieren 🦉/🕊️/🐿️ im Dreieck darin, der Punkt unter jedem Tier zeigt den individuellen Status der Art (grün = voller Alarm, orange = gedämpft, grau = gesperrt); Reparatur eines Fehlalarms: das Prüf-Board starker Stationen (Bus, U-/S-Bahn und Zug gemischt, z. B. Hamburg Hbf) wurde nur für ~27 Minuten abgefragt, sodass die überwachte Abfahrt gar nicht im Ausschnitt lag und fälschlich als Zugausfall gemeldet wurde, die Prüfung blättert das Board jetzt wie der Fahrplan-Dialog stückweise nach (max. 6 Seiten) und meldet fehlende Abfahrten nur noch bei vollständig abgedecktem Board.<br><b>v1.6.55</b>: Die drei Nachrichtenfenster (🦉/🕊️/🐿️) sind jetzt dreifach zu schließen: ✕ oben rechts wie bisher, Antippen neben das Fenster und horizontales Wischen (links oder rechts heraus); die Alarme bleiben in jedem Fall gestellt, das Fenster kommt beim nächsten Auslösen sicher zurück.<br><b>v1.6.54</b>: Eichhörnchen-Fehlalarm repariert: Ausfall- und Abweichungs-Meldungen auf Basis des Fehlens einer Abfahrt gibt es nur noch, wenn das Board rund um das Vorkommen Echtzeitdaten liefert UND der Reisetag heute ist; für kommende Tage steht im Fenster ein Hinweis (noch ohne Echtzeitdaten, Ausfall-Alarm frühestens am Reisetag) bzw. die Verbindung als Fahrplan-Eintrag, aber kein Alarm; alle Meldungen nennen die Verbindung präzise: am selben Tag „Verbindung um 07:38 Uhr fällt aus …“, an künftigen Tagen „Nächste Verbindung am Montag, 30.11., um 07:38 Uhr …“; die Alarm-Zeilen der drei Listen in der App brechen jetzt um statt mit „…“ abzukürzen, die Android-Nachricht zeigt den ganzen Text umgebrochen (BigText statt zeilenweise gekürzter Inbox-Stil).<br><b>v1.6.53</b>: Über-diese-App-Neuordnung: „Datenquellen im Detail“ und „Karten-Links“ stehen jetzt im Credits-Abschnitt (umbenannt von „Credits & Dank“), die Danke-Zeilen sind je Quelle in die Spezifikationen integriert (Reihenfolge der Datenquellen: DELFI, nah.sh, gtfs.de, OSM/Photon/Nominatim, OSRM, VBB, VVS, MVV, DVB, Donkey, KVG, Karten-Links, OSM-Grundlage); „Bekannt, aber (noch) nicht integriert“ bleibt bei Über diese App und nennt jetzt zuerst die Verkehrsverbünde, wichtiger noch die fehlenden Micromobilitäts-Anbieter Voi, Dott und Bolt bzw. Städte als gebündelte Anbieter, hoffentlich bald mit neuer Gesetzeslage durch die Referate Digitale Mobilität.<br><b>v1.6.52</b>: Die drei Alarm-Arten haben Tiere: 🦉 Eule = Stations-Alarme (wacht und weckt pünktlich), 🕊️ Brieftaube = Nach-Hause-Alarme (fliegt dir den Heimweg voraus), 🐿️ Eichhörnchen = Abfahrts-Alarme (sammelt und prüft Abfahrten); die Tiere stehen ganz vorn in den Listen, Kopfzeilen, dem dreigeteilten Alarm-Knopf, den Freigabe-Dialogen, den Alarm-Dialogen und allen Alarmmeldungen, die Hilfe stellt die drei in einem eigenen Absatz vor.<br><b>v1.6.51</b>: Listen-Blättern überall getrennt: ⬆️ Frühere ⬆️ steht ÜBER der Liste, ⬇️ Spätere ⬇️ DARUNTER (Ergebnisliste der Verbindungssuche und Abfahrtsliste des Stationsreiters, überall, wo die Liste in beide Richtungen wächst); die Fahrrad-/Roller-Schalter (🚲/🛴) zeigen ihren AUS-Zustand jetzt sichtbar als durchgestrichenes, gedimmtes Symbol.<br><b>v1.6.50</b>: Harmonisierte Kopfzeilen der drei Alarm-Listen („Stations-Alarme:“ / „Nach-Hause-Alarme:“ / „Abfahrts-Alarme:“) mit je drei Freigabe-Knöpfen 🔔 📳 📱 (Läuten, Vibration, Android-Benachrichtigung) für die ganze Art; der Alarm-Knopf der Hauptknopfleiste ist jetzt dreigeteilt (grün = voller Alarm, orange = gedämpft, grau = gesperrt), kurzer Druck beendet nur das laufende Läuten des ausgelösten Alarms, langer Druck öffnet den Freigabe-Dialog je Art; das Nachrichtenfenster im Programm bleibt von allen Freigaben unberührt und zeigt jede Auslösung immer; native Wecker, Geofence-Zäune und die 🕊️-Signale tragen die Freigaben mit (auch im Hintergrund); der Ziel-Hinweis der 🕊️-Liste ist ausgeschrieben und bricht um.<br><b>v1.6.49</b>: Eichhörnchen in Android komplett: Die 🐿️-Android-Nachricht zeigt je Alarm die Status-Zeile des Nachrichtenfensters (Fährt ✓/✗ · ab Station ✓/✗ · pünktlich ✓/✗ · von Bahn-/Bussteig ✓/✗, dahinter das Prüfalter in Minuten) und den erklärenden Text (letzte Meldung bzw. „alles planmäßig“); ein „Aktualisieren“-Knopf je Alarm prüft genau diesen sofort live (max. 3, wie die Wecker-Aktionen); das Antippen der Nachricht öffnet das 🐿️-Nachrichtenfenster in der App, auch wenn es per ✕ zugemacht war; im Fenster steht je Alarm jetzt immer eine erklärende Zeile (Meldung oder „alles planmäßig“, nach der ersten Prüfung).<br><b>v1.6.48</b>: Eichhörnchen wie die Alarmglocke: Ein 🐿️-Knopf je Station in der Kopfzeile des Stationsreiters statt einem Knopf an jeder Abfahrtszeile; der Dialog bietet direkt die Auswahl der dort gelisteten Verbindungen, zeitlich geordnet mit ihrer Abfahrtszeit, und das Antippen übernimmt Linie, Richtung und Abfahrtszeit der gewählten Verbindung.<br><b>v1.6.47</b>: Eichhörnchen-Fenster: Status-Zeile je Alarm (Fährt ✓/✗ · ab Station ✓/✗ · pünktlich ✓/✗ · von Bahn-/Bussteig ✓/✗, dahinter ↻ mit Prüfalter in Minuten für eine sofortige Prüfung genau dieses Alarms), Warntext rot; Titel des Alarms öffnet die Station mit direkt geöffnetem Fahrtverlauf dieser Linie; 🧭 am Ende der Überschrift öffnet den Routen-Dialog mit der Station als Start und der Endhaltestelle als Ziel; Eichhörnchen-Klassifikation repariert: ein gestrichener Plan-Eintrag mit daneben laufender Abfahrt (Bahnsteig-Abschnitts-Wechsel, Beispiel RE7 Hamburg Hbf Gleis 6D-F) ist keine Ausfall-Meldung mehr, sondern Bahnsteig-/Zeit-Abweichung.<br><b>v1.6.46</b>: Eichhörnchen-Dialog: Die Checkbox-Gruppe heißt jetzt „Alarm bei:“ und steuert NUR das Läuten (Zugausfall, Geänderte Abfahrtszeit, Anderer Bus-/Bahnsteig, Anderer Bahnhof); überwacht und im 🐿️-Nachrichtenfenster angezeigt wird trotzdem jede Abweichung, sobald der Alarm gestellt ist: nicht angehakte Abweichungen stehen als ℹ-zeile im Fenster, mehrere Abweichungen gleichzeitig werden gemeinsam gemeldet, die höchste angehakte Art läutet.<br><b>v1.6.45</b>: Eichhörnchen-Alarm unterscheidet jetzt die ART der Abweichung (DB-Daten: Echtzeit-Streichungs-Kennzeichen, geplanter vs. Echtzeit-Steig, DB-Störungstexte): Zugausfall, anderer Bahnhof, anderer Bus-/Bahnsteig, geänderte Abfahrtszeit; im 🐿️-Dialog entscheidet unter der Tagesauswahl die neue Checkbox-Gruppe „Melden bei“, welche Arten überhaupt läuten (Haken weg unterdrückt nur diese Meldung, Prüfung und Alarm laufen weiter; Beispiel RE7: nur Gleisänderung, ohne Zeitänderung löst jetzt „Anderer Bus-/Bahnsteig“ aus statt einer pauschalen Verspätungsmeldung); Fern-Stationen zeigen jetzt ihre Gleise/Kanten (HAFAS-Lieferung war bisher nicht normalisiert, Hamburg Hbf zeigte gar keinen Steig; Echtzeit-Steig gewinnt, Gleisänderungen sofort sichtbar); Fern-Stationen bekamen den Einzelfahrt-Verlauf (Fahrtverlauf über nah.sh-JourneyDetails, previously landeten Fern-Fahrten im KVG-Zweig ohne Verlauf, Beispiel RE7 ab Hamburg Hbf).<br><b>v1.6.44</b>: Alle drei Alarm-Arten (🦉, 🕊️, 🐿️) melden sich doppelt: im In-App-Popup UND im Android-Benachrichtigungszentrum, wo jede Art ihren eigenen Platz behält und ihre Updates selbst hineinschreibt (🦉 ein Sammelplatz für alle Wecker, 🕊️ für alle Finde-nach-Hause-Funde, 🐿️ für alle Eichhörnchen-Alarme); je Alarm entscheidet die neue Checkbox „In Android benachrichtigen“ (in allen Alarm-Dialogen, neben „Eigenes Nachrichtenfenster“), ob dessen Meldungen in Android stehen – Haken weg blendet nur die Android-Benachrichtigung aus, der Alarm selbst läuft weiter (Läuten, Vibration und In-App-Fenster bleiben); ohne mindestens einen angehakten Alarm einer Art verschwindet deren Platz im Benachrichtigungszentrum.<br><b>v1.6.43</b>: Eichhörnchen-Dialog: Die mitgegebene Verbindungszeit (z. B. die im Stationsreiter gewählte Abfahrtszeit, Beispiel 07:30 Uhr um 0:05 Uhr) ist jetzt die Referenz für ALLE Wochentage, je Tag startet die Auswahl auf der Uhrzeit, die dieser Zeit am nächsten liegt (Gleichstand gewinnt die spätere, z. B. wenn der Zug am Wochenende anders fährt); das ⚠ „Uhrzeit am Vortag“ entfiel, per Definition liegt jede wählbare Uhrzeit immer am angewählten Tag; ◀/▶ bleiben am selben Wochentag und laufen im Kreis (nach der letzten Uhrzeit weiter mit der ersten ab 0 Uhr aufsteigend, vor der ersten weiter mit der letzten absteigend); der Tagesfahrplan wird an starken Haltestellen Stück für Stück nachgeladen (Board liefert max. 120 Abfahrten je Anfrage), bis der ganze Tag in der Auswahl steht.<br><b>v1.6.42</b>: Routing-Ziel wird jetzt immer erreicht: Endet eine Verbindung nach dem letzten Fahrbein neben dem echten Ziel (Bahnhöfe-Router, Beispiel UKSH: Endstation war der Busstop Hbf/Kaistraße, 2,4 km vor dem Ziel), baut die App die Ziel-Anbindung selbst an (Fußweg, eigenes Fahrrad oder im Leih-Modus eine Donkey-Kette: Fußweg zur nächsten Ausleih-Station mit freiem Rad, Radfahrt zur zielnächsten Rückgabe-Station, Fußweg ans Ziel, mit Minuten und verschobener Ankunft); NAH.SH-Fahrrad-Beine zur Adresse sind für Donkey-Räder Fantasie und werden im Leih-Modus durch echte Stationen ersetzt; Reparatur: delfirouting 0.2.17 kennt die Abfahrtszeit als „time=“ (die App sendete noch „dep=“, der Router fiel damit in jeder Suche aus); alle drei Alarm-Arten (🦉, 🕊️, 🐿️) haben je ein eigenes Nachrichtenfenster und je Alarm eine Checkbox „Eigenes Nachrichtenfenster“ (Haken weg = Fenster weg bis zum nächsten Auslösen, dann steht es wieder sicher da); im 🐿️-Fenster prüft ↻ je Alarm die Verbindung sofort live über alle Kataloge.<br><b>v1.6.41</b>: Reparatur: packDfrEntries baute die delfirouting-URL ohne „?“ (delfirouting.phpdep=… statt ?dep=…), damit scheiterte JEDE delfirouting-Abfrage der Eichhörnchen-Kataloge und der Stationsreiter-Fallbacks seit v1.6.40 still mit „Antwort nicht lesbar“; ein Zeichen Fix, alle Katalog-Fallbacks funktionieren jetzt (Live-Test Hamburg Hbf: +10 min 22 Abfahrten, Folgetag 07:30 40 Abfahrten bei gestörtem nah.sh).<br><b>v1.6.40</b>: Stationsreiter: Fahrplan-Katalog-Chips (🌐 Alle / nah.sh / delfirouting) in der Datum-/Zeit-Zeile; Fern-Stationen nutzten die Auswahl bisher gar nicht (toter Pfad), der delfirouting-Fallback greift jetzt auch, wenn nah.sh nur Jetzt-Abfahrten lieferte; Eichhörnchen-Prüfung fragt alle Kataloge parallel ab und feuert bei Abweichung sofort (Widerspruch der anderen Quelle steht in der Meldung).<br><b>v1.6.39</b>: Ausmisten: Hilfe gestrafft und in thematische Bedienungs-Absätze plus diese Feature-Liste gegliedert; Titel „CitySurfers LIVE“ ohne Zusatz „Kiel“, Android-Release-Titel angepasst.<br><b>v1.6.38</b>: Fahrplan-Kataloge des Eichhörnchen-Alarms (Chips 🌐 Alle / nah.sh / delfirouting im 🐿️-Dialog, Echtzeitprüfung als Kette mit Fallback); Datum-/Zeit-Auswahl der Stationsreiter fällt bei Störung ebenfalls auf delfirouting zurück.<br><b>v1.6.37</b>: Datum- und Zeit-Auswahl der Abfahrten in eigener Zeile im Stationsreiter (Datum, Zeit, „Jetzt“, ↻), je Haltestelle.<br><b>v1.6.36</b>: Zeit-Auswahl der Abfahrten im Stationsreiter (Uhrzeit-Anker, Folgetag-Regel ab 6 h).<br><b>v1.6.35</b>: Eichhörnchen-Fahrplan für Fern-Stationen und Züge (gespeicherte Haltestellen-Kennung statt Namenssuche); Nachrichtenfenster öffnet nur noch beim Auslösen; drei eigene Android-Nachrichten (🦉, 🕊️, 🐿️).<br><b>v1.6.34</b>: Fern-Stationen im 30-km-Radius um eine entfernte Adresse automatisch nachladen und in die Suche mischen.<br><b>v1.6.33</b>: Eichhörnchen 🐿️ als drittes Symbol in der Statusleiste (Liste aller Alarme, ✎, ✗); Fix: Fern-Stationen-Tafeln ließen die App nicht mehr einfrieren (Folgefahrten-Retry-Schleife, 60-s-Cooldown).<br><b>v1.6.32</b>: Symbolwechsel vom Paket 📦 zum Eichhörnchen 🐿️ (Eichhörnchen-Alarm), Funktion unverändert.<br><b>v1.6.31</b>: Eichhörnchen-Alarm für regelmäßige Verbindungen: 🐿️-Knopf an jeder Abfahrtszeile, je Wochentag eine Abfahrt (◀/▶), Checkboxen, Überwachungsfenster, unbeschränkte Gültigkeit, eigenes Nachrichtenfenster.<br><b>v1.6.30</b>: Reiter unabhängig von Auswahlen: Suchfeld und Felder beeinflussen keine offenen Reiter mehr, Unter-Reiter schließen nur über ihr eigenes ✕.<br><b>v1.6.29</b>: Lange Namen umbrechen statt abschneiden; eigene Start- und Ziel-Zeile im Gesamtrouten-Verlauf.<br><b>v1.6.28</b>: Raum-Zeit-Prognose wechselt überall im Sekundenwechsel mit Live; live korrigierte Ziel-Ankunft; Anschluss-Alternativen bei gefährdetem Anschluss.<br><b>v1.6.27</b>: Verspätung der ersten Fahrt schiebt den Aufbruch nach hinten (⚠-Chip, Countdown und Warnkasten bewerten verspätungsbereinigt).<br><b>v1.6.26</b>: Prognose-Strahl im Einzellinien-Verlauf schreitet immer mit der Uhr fort, GPS schiebt die Spitze nur nach vorn.<br><b>v1.6.25</b>: Strecken bis 7 Gehminuten wieder als Fußweg (Ausnahmen am Umstieg und Start aus Zeitdruck; Ziel-Zubringer immer Fußweg).<br><b>v1.6.24</b>: Externes Routing je Weg-Abschnitt (Karten-Symbol im Verlauf), Pfeil statt Richtungs-Wort, keine Umwege vom Ziel weg.<br><b>v1.6.23</b>: Verlaufs-Strahl auch im Stations-Reiter, Reiter überleben den Neustart, jede Station als eigener Reiter.<br><b>v1.6.22</b>: Router Alle fragt alle passenden Router parallel ab (Dubletten raus, gemeinsame Sortierung); kurze Verpasst-Hinweise.<br><b>v1.6.21</b>: 5 bis 6 Routen durch automatisches Weitersuchen; ◀ Frühere / ＋ Weitere an der Liste; Kontrollen lösen keine Suche mehr aus (▶).<br><b>v1.6.20</b>: JETZT-Modus (Zeit läuft mit), nicht erreichbare Verbindungen ein- und ausblendbar.<br><b>v1.6.19</b>: Fahrrad- und Roller-Beine auf allen Routern selbst gerechnet; Scooter-Links öffnen per intent direkt die Anbieter-App.<br><b>v1.6.18</b>: Vielfältige Verbindungssuche (mindestens 10 Treffer, 3 verschiedene Einstiege, Suche von bis zu drei nächsten Haltestellen), Sortier-Block.<br><b>v1.6.17</b>: Strahl-Spitze zeigt exakt die GPS-Projektion (Zeit nur bei unsicherer Geometrie); Regenschirm-Reparatur.<br><b>v1.6.16</b>: GPS-ehrlicher Aufbruch-Hinweis („Schon aufgebrochen“), Strahl im Fahrtverlauf, VBB-Wunschzeit via departure.<br><b>v1.6.15</b>: delfirouting-Aufbruch- und Ankunftszeiten selbst gerechnet, echte Bahnhöfe per Umkreissuche, zwei getrennte Zubringer-Schalter.<br><b>v1.6.14</b>: Zusatz-Verbindungen ab der Haltestelle neben dir (bis 300 m, zweite Suchrunde).<br><b>v1.6.13</b>: Leih-Modus-Direktweg mit Ausleih- und Rückgabestation; schnellerer Direktweg verdrängt die Liste nicht mehr.<br><b>v1.6.12</b>: On-Demand-Suche (▶ statt Auto), alle Kontrollen oben im Route-Reiter, Direktweg-Karte, ☂ Regenschirm.<br><b>v1.6.11</b>: Raum-Zeit-Strahl in beiden Verläufen, automatische Aktualisierung (15 s sichtbar, 60 s Hintergrund), M:SS-Countdowns.<br><b>v1.6.10</b>: delfirouting plant die Zubringer im Modus der Verbindungssuche.<br><b>v1.6.9</b>: MM-Dialog und MM-Fahrtverlauf im Verlaufs-Design.<br><b>v1.6.8</b>: Punkt 2 und Punkt 3 des MM-Routings als Suchlisten.<br><b>v1.6.7</b>: GPS-Vorhersage an der Einstiegsstation aus; Fortschrittsstrahl läuft immer kontinuierlich mit.<br><b>v1.6.6</b>: Strahl ohne Lücken, Quer-Striche mittig.<br><b>v1.6.5</b>: Gesamtfahrtverlauf im Zeilen-Layout der Einzelfahrten (Gep., Aktuell, Abweichung, Countdown).<br><b>v1.6.4</b>: Echte Aufbruchzeit, Countdown-Chips, Gep./Aktuell auch zugeklappt, Verpasstes ausgeblendet.<br><b>v1.6.3</b>: delfirouting-Fahrten mit Linie und Richtung, ⤢-Knopf für den ganzen Lauf, Umstiegs-Fußwege.<br><b>v1.6.1</b>: Sortier-Knöpfe ⭐ / ⏱ / 🚀 / 🔁 sortieren sofort ohne neue Suche.<br><b>v1.6.0</b>: Router-Wahl im Routing-Dialog (Chips, Auto-Kette mit delfirouting, Klartext statt stiller Ersatzsuche).<br><b>v1.5.5</b>: Regionale Router der Verbindungssuche (VBB für Berlin/Brandenburg, H9220-Heilung über Bahnhöfe, angenäherte Ankunftssuche).<br><b>v1.5.3</b>: delfiproxy.php (serverseitiger DELFI-Pool im nah.sh-Gebiet) und Fehler-Markierung der Datenquellen-LEDs.<br><b>v1.5.2</b>: Verspätungs-Overlay gtfs.de bundesweit für Fern-Stationen.<br><b>v1.5.1</b>: MVV München als Regiondienst.<br><b>v1.5.0</b>: Bundesweite Fern-Stationen ab 3 Buchstaben, Datenquellen-LEDs, Kurzzeichen der Regiondienste.<br><b>v1.4.18</b>: Quellen-Filter und zweizeilige Trefferzeilen.<br><b>v1.4.17</b>: Fixierter Punkt 2 und Rad-Überblick im Routing-Dialog.<br><b>v1.4.16</b>: Donkey-App-Link (🫏), Rad-Namen, Knopf-Breite.<br><b>v1.4.15</b>: Farbige Reiter und Knopf-Umbruch.<br><b>v1.4.14</b>: MM-Reiter und Leihstationen in der Stationssuche; 🚲 MM als fester fünfter Knopf.<br><b>v1.4.12</b>: Leihfahrrad-Routing heißt Micromobility-Routing; GPS-Knöpfe mit voller Feld-Mechanik.<br><b>v1.4.11</b>: Drei Wege zur Karte (uMap-Chips, 🧭-Menü, geo:-Übergabe) und Akku-Farben auf den Karten.");
+  h += P("Kompakte Feature-Liste je Version, neueste zuerst (Stand v1.6.77). Was die Funktionen bedeuten, steht in den Abschnitten oben.<br><b>v1.6.77</b>: Das 🐿️-Nachrichtenfenster des Eichhörnchen-Alarms oeffnet sich NICHT mehr zum Programmstart, auch nicht bei gespeicherten aktiven Alarmen: Es erscheint nur noch, wenn ein Alarm neu ausloest oder die Android-Nachricht es oeffnet, der Stand ist jederzeit ueber das 🐿️-Symbol und die Ausklappliste sichtbar. Alle feld-lokalen GPS-Knöpfe (Adressfeld, Haltestellen-Suchfeld, Kopfzeile des Stationsreiters, Route-Dialog, Start-/Ziel-Auswahl, Micromobility-Dialog, Favoritenlisten) folgen jetzt EINER Semantik: Gruen bedeutet, dass der Knopf die aktuelle Position regelmaessig in sein Feld nachfuehrt (hoechstens alle 10 s, ab 25 m Bewegung, nur bei guter Ortung), sodass eine grüne Position nie alt wird; ein Druck auf den grünen Knopf pausiert das Nachfuehren (gelb), die gespeicherte Position bleibt eingefroren stehen. Verlaesst der Nutzer das Feld, pausiert das Nachfuehren von selbst: eine gefundene Adresse im Adressfeld schaltet den Adress-Knopf auf gelb, das Waehlen einer Station schaltet den Knopf des Haltestellen-Suchfelds auf gelb, und geschlossene Dialoge pausieren ihre Knöpfe genauso. Ein Druck auf den gelben Knopf uebernimmt die frische Position sofort und stellt das regelmaessige Nachfuehren wieder an (gruen).<br><b>v1.6.76</b>: Strahl-Pflege in beiden Fahrtverlaeufen: Der GPS-Prognosestrahl baute sich alle paar Sekunden neu auf, weil die Panels ihr HTML bei jedem Countdown-Tick komplett neu bauen und der frische Strahl bei Hoehe 0 startete und per Sekunden-Transition neu hochwuchs; der zuletzt gemessene Strahl-Stand wird jetzt direkt ins HTML mitgegeben (Einzelfahrtverlauf und Route mit allen Abschnitts-Fuellungen), der Strahl steht also beim Neuaufbau sofort und laeuft danach weich weiter. Der Strahl im Einzelfahrtverlauf laeuft jetzt exakt mittig durch die Stationskreise (ein Pixel nach rechts gerueckt). Der gefuellte Leuchtpunkt am Strahl-Ende ist in BEIDEN Fahrtverlaeufen entfernt (Timo-Wunsch: nur der Strahl), die Stationskreise aktivieren sich weiterhin stationssynchron.<br><b>v1.6.75</b>: Zwei Reparaturen am Stationsreiter: Das Antippen einer Abfahrtszeile oeffnet jetzt UEBERALL auf der Zeile den ganzen Reiter inklusive Einzelfahrtverlauf, auch auf den gelben Countdown-Minuten, den Stegen und der Plattform (bisher oeffnete nur die Liniennummer und der Richtungstext den Verlauf, der Rest der Zeile nur die Stationsansicht). Der blaue GPS-Prognosestrahl mit Leuchtpunkt erscheint jetzt auch im Einzelfahrtverlauf: Strahl und Punkt waren seit ihrer Einführung unsichtbar, weil das Einblenden per leerem Inline-Stil geschah, den die CSS-Grundregel (display: none) einfach wieder ueberdeckte; dieselbe Ursache betraf den wandernden Punkt in der gewaehlten Route und die durchgehende Routen-Linie, alle zeigen sich jetzt wieder (Strahl-Spitze wie im Gesamtfahrtverlauf als Maximum aus GPS-Projektion und Zeit-Fortschritt).<br><b>v1.6.74</b>: Frühere-Blättern direkt an der Liste: ⬆️ Frühere ⬆️ sucht rückwärts die Verbindungen, die sich DIREKT an die früheste vorhandene anschließen (je Klick die nächsten 5, vorne einsortiert), statt wie bisher den ganzen Fahrplan von Tagesbeginn herauf zu holen, wodurch 900 bis 1000 Minuten alte Verbindungen die Liste fluteten; der Suchsprung passt sich automatisch an (nach jedem Klick wird die 5er-Spanne nachgemessen, in Lücken wächst er schrittweise bis 240 Minuten); Spätere-Blättern bleibt unverändert.<br><b>v1.6.73</b>: Bester Einstieg, zweite Regel: Nicht nur ein späterer Aufbruch (mindestens 2 min, Regel aus v1.6.72) wechselt den Einstieg, sondern auch ein mindestens 2 min kürzerer Fußweg, solange der Aufbruch dabei nicht früher rutscht: schneller an der Haltestelle sein ist bei gleicher Fahrt und gleicher Ankunft allein schon besser. Die Karte nennt den Grund ehrlich („3 min kürzerer Fußweg“ bzw. „Aufbruch 5 min später“); Halte, die den Aufbruch nach vorn ziehen würden, werden nie gewählt.<br><b>v1.6.72</b>: Bester Einstieg: Bei Verbindungen mit Start-Zubringer schaut die App sich jetzt den ganzen Lauf der ersten Fahrt an und steigt in derselben Fahrt an dem Halt ein, an dem der Aufbruch am spätesten möglich ist (Abfahrt am Halt minus echtem Fußweg, OSRM-gemessen), auch wenn das bedeutet, dem Bus an einer früheren Haltestelle entgegen- oder ihm vorauslaufen (Beispiel Bericht Suchsdorf Butten 2: NAH.SH plante den Einstieg an Lohmkoppel, obwohl An der Au genauso schnell erreichbar gewesen wäre). Es entsteht keine zweite Karte derselben Linie, die bestehende Karte wechselt in place auf den besten Einstieg, Ankunft und weiterer Verlauf bleiben unverändert, Aufbruch und Dauer verschieben sich ehrlich (ab 2 Minuten Gewinn; Kandidaten bis 1200 m Luftlinie, Echtzeit-Abfahrt vor Planzeit).<br><b>v1.6.71</b>: Ehrliches „Nicht erreichbar“: Die Erreichbarkeit bewertet jetzt den spätesten Aufbruch INKLUSIVE der führenden Fuß-, Rad- und Roller-Wege vor der ersten Fahrt; eine Fahrt, die bald abfährt, aber deren Zubringer zu Fuß nicht mehr zu schaffen ist, gilt deshalb als nicht erreichbar (vorher zählte allein die Abfahrtszeit der ersten Fahrt, solche Verbindungen galten fälschlich als schaffbar). „Zeige nicht erreichbare“ blendet nur frisch Verpasstes ein (bis zu 3 Stunden hinter jetzt, beim Frühere-Blättern bis zum Blätterrand erweitert); uralte zurückgeblätterte Treffer erscheinen nicht mehr als absurde Fern-Verbindungen. ⬆️ Frühere ⬆️ schaltet die nicht mehr Erreichbaren beim Blick in die Vergangenheit automatisch mit an, in die Zukunft blickend bleibt alles wie bisher.<br><b>v1.6.70</b>: Reparatur des Verbindungsklicks: Das Antippen einer Verbindungskarte öffnete den Unter-Reiter mit dem Gesamtfahrtverlauf nicht mehr, die Karte reagierte gar nicht (betroffene Verbindungen: alle). Ursache war eine ungünstige Deklarationsreihenfolge im Rendern des Unter-Reiters: Die Variable für die verspätungsbereinigte Aufbruchszeit wurde in der Kopfzeile benutzt, aber erst weiter unten im selben Block deklariert, das brach das Rendern mit einem Referenzfehler ab; die Berechnung steht jetzt vor der ersten Benutzung. Nebenbei behoben: In den Verbindungskarten der Ergebnisliste stand der Zielname der Linie doppelt hintereinander.<br><b>v1.6.69</b>: Reparatur des Bahnhöfe-Routers bei Adress-Starts: Die Schienen-Verbindungen zwischen den zum Start und Ziel nächstgelegenen NAH.SH-Bahnhöfen starteten scheinbar direkt am Bahnhof, ohne Zubringer vom echten Start weg (Bericht Botanischer Garten: Die Verbindung lief ab Bahnhof Suchsdorf, rund 1,4 km entfernt, ohne Fußweg dorthin, und wirkte als schnellste Option, deren Zug angeblich in wenigen Minuten erreichbar war). Die App stellt jetzt symmetrisch zur Ziel-Anbindung einen echten Start-Zubringer voran (OSRM-Fußweg, sonst Luftlinie ×1,3), verschiebt Aufbruch und Dauer entsprechend und lässt die ehrliche Verbindung in die gemeinsame Sortierung; ist der Start selbst eine Station oder steht er praktisch am Bahnhof, bleibt alles wie bisher.<br><b>v1.6.68</b>: Der Favoritenstern steht in der Kopfzeile des Stationsreiters bei ALLEN Stationen, auch bei Fern-Stationen wie Hamburg Hbf (bis v1.6.67 nahm dort der Live-Dienst-Chip seinen Platz ein, der Stern fehlte deshalb); der Live-Dienst-Chip bleibt bei Fern-Stationen stehen und der Stern sitzt direkt daneben vor dem 🐿️-Knopf, das Antippen nimmt die Fern-Station wie jede Kieler Haltestelle in die Haltestellenfavoriten auf; die Fern-Treffer der Stationssuche tragen jetzt ebenfalls den Stern, und die Favoritenliste zeigt Fern-Favoriten mit Namen, Entfernung und Karten-Icon und öffnet sie als eigenen Reiter.<br><b>v1.6.67</b>: Der 🐿️-Knopf des Eichhörnchen-Alarms sitzt wieder in der KOPFZEILE des Stationsreiters (der Knopf der v1.6.62 bis v1.6.66 im Einzelfahrtverlauf saß, ist dort entfernt): Das Antippen bietet die Auswahl der im Stationsreiter angezeigten Abfahrten (auch die per Datum und Uhrzeit genau ausgewählten), und die gewählte Verbindung übernimmt Linie, Richtung und Abfahrtszeit. Der Datum-/Uhrzeit-Anker des Reiters wandert mit in den Dialog. Die Datum-/Uhrzeit-Zeile des Dialogs nutzt jetzt die Mechanik des Stationsreiters: aktiver „Jetzt“-Knopf, Felder normalerweise ausgeblendet, Abwählen zeigt sie voreingestellt auf heute und die laufende Uhrzeit, das Datum wählt und haekt den Wochentag an, die Uhrzeit setzt die Verbindung dieses Tages auf die nächstliegende Abfahrt, und erneutes Aktivieren von Jetzt (oder beide Felder leeren) stellt wieder auf jetzt um; der Uebernehmen-Knopf der v1.6.64 entfiel, Aenderungen greifen direkt.<br><b>v1.6.66</b>: Reparatur der Echtzeit-Zuordnung im Fahrtverlauf der Kieler Busse: Fährt der eigene Bus an einer Haltestelle ab, liefert die KVG-Tafel dort „sofort“ statt Minuten, und kurz danach verschwindet die eigene Fahrt ganz aus dem Board der Station. Die Soll-Zeit-Abfrage fand die eigene Fahrt dann nicht mehr und ordnete der Station über den Fallback die Planzeit der nächsten Fahrt derselben Linie zu, was eine Fantasie-Anzeige von Minuten „zu früh“ erzeugte (Bericht Linie 61 an der Haltestelle Schneiderkamp: Sprung von +4 auf 18 Minuten zu früh, weil die nächste 61 mit 20:57 zugeordnet wurde, während die Nachbarstationen korrekt +4 blieben). Jetzt behält jede Station ihre einmal ermittelte Soll-Zeit unverändert, solange das Board die eigene Fahrt nicht mehr exakt bestätigt; ein „sofort“-Resteintrag der eigenen Fahrt ohne Sollzeit gilt nicht mehr als Treffer, und der Fallback greift nur noch bei Stationen ohne bekannte Sollzeit. Der ⏱-Laufweiten-Hinweis nennt nicht mehr die entfallenen DB/ÖPNV-Knöpfe.<br><b>v1.6.65</b>: Oben in der Stationssuche stehen statt vier Filter-Knöpfen nur noch zwei: Die Quellen-Knöpfe 🚆 DB und 🚌 ÖPNV sind entfallen (Bahnhof- und Bus-Haltestellen stehen immer in der Trefferliste), übrig bleiben der Verkehrsmittel-Filter 🚏 (Alle/Züge/Busse/Fernbusse) und der MM-Knopf als Einschalter für die Donkey-Leihstationen, standardmäßig aus. Im Stationsreiter sind die Felder für Datum und Uhrzeit normalerweise ausgeblendet: Der aktive „Jetzt“-Knopf gilt, und erst sein Abwählen zeigt die Felder auf heute und die laufende Uhrzeit voreingestellt; erneutes Aktivieren blendet sie wieder aus und gilt das aktualisierte jetzt. Dahinter steht in beiden Fällen der ↻-Knopf, Standard ist immer Jetzt.<br><b>v1.6.64</b>: Das 🐿️-Nachrichtenfenster erscheint nicht mehr generell zum Programmstart, sobald irgendein Alarm gespeichert ist, sondern nur, wenn mindestens ein AKTIVER Alarm existiert (nicht pausiert und mindestens ein Wochentag angehakt). Der 🐿️-Dialog hat wieder eine eigene Datum- und Uhrzeit-Wahl (Zeile zwischen den Katalog-Chips und dem Fahrplan): Das Datum wählt und haekt den Wochentag an, die Uhrzeit setzt die Verbindung dieses Tages auf die Abfahrt, die der gewählten Zeit am nächsten liegt; leer eingestellt bleibt die Zeile ohne Wirkung, Tage ohne Abfahrt bleiben ausgegraut.<br><b>v1.6.63</b>: Reparatur des 🐿️-Knopfes im Einzelfahrtverlauf: Der v1.6.62-Knopf war OHNE FUNKTION, weil sein Klick-Handler im Listener des Stations-Panels saß, der Einzelfahrtverlauf mit dem Knopf aber im Bus-Panel gerendert wird; der Handler liegt jetzt im Bus-Panel-Listener direkt neben der Wecker-Glocke des Fahrtverlaufs, das Antippen öffnet den Dialog mit der angezeigten Abfahrt wie vorgesehen.<br><b>v1.6.62</b>: Der 🐿️-Knopf des Eichhörnchen-Alarms sitzt jetzt NUR im Einzelfahrtverlauf (Knopfzeile des Fahrtverlaufs im Stationsreiter, hinter der Wecker-Glocke), nicht mehr in der Kopfzeile des Stationsreiters: Das Antippen übernimmt die dort angezeigte Abfahrt an der Station direkt (Linie, Richtung, Abfahrtszeit), ganz ohne Verbindungsauswahl im Dialog. Der Wochenfahrplan Mo bis So war teils sehr langsam, weil alle 7 Tage je Quelle hintereinander abgefragt wurden (an starken Haltestellen blätterte jeder Tag das Board stückweise, an der langsamen delfirouting-Quelle addierten sich 7 Einzelzeitnahmen); die 7 Tage einer Quelle laufen jetzt PARALLEL, nur die Katalog-Quellen bleiben hintereinander. Fährt die Linie an der Station an einem Wochentag gar nicht, bleibt der Dialog trotzdem offen und frei bedienbar: Nur die Tages-Checkbox dieses Tages ist ausgegraut und gesperrt („keine Abfahrt“), die anderen Tage funktionieren normal. Gefunden und repariert war dabei ein echter Absturz der Fahrplanladung: Die Uhrzeit-Auswahl lieferte für einen Tag ohne Abfahrt statt eines Index den Wert null, und null ist in JavaScript größer-gleich null, sodass das Laden mit der irreführenden Meldung „Fahrplanabfrage fehlgeschlagen (Netzwerk?)“ abbrach, sobald die Linie an einem Wochentag gar nicht fuhr.<br><b>v1.6.61</b>: Reparatur des Eichhörnchen-Fehlalarms (Beispiel Linie 61 Unikliniken 18:08): Jede Echtzeit-Quelle liefert Echtzeit erst ab einem gemessenen Vorlauf vor der Abfahrt (nah.sh ab rund 90 Minuten, lückenhaft; DELFI-Pool von delfirouting ab rund 100 Minuten), deshalb laufen Ausfall- und Abweichungsprüfungen auf Basis des Fehlens einer Abfahrt je Quelle frühestens ab ihrem Vorlauf, davor steht ein transparenter Hinweis im 🐿️-Fenster; melden die Fahrplan-Kataloge der Quellen verschiedene Fahrten (Katalog-Abweichung, im Beispiel lief der 61er um 18:08 nach Suchsdorf nur bei DELFI, bei nah.sh lief die Richtung später), bestätigt die eine Quelle die Fahrt per Echtzeit und die andere ihr Fehlen, löst das KEINEN Alarm mehr aus, sondern nur eine ℹ-zeile im 🐿️-Fenster mit der Bestätigung der anderen Quelle; die gemessenen Echtzeit-Vorläufe stehen jetzt transparent in den Datenquellen (DELFI- und nah.sh-Absatz) und in den Katalog-Chips des 🐿️-Dialogs. Im 🐿️-Dialog entfiel das dritte Eichhörnchen der Unterzeile (es sammelt und prüft Abfahrten!). Die Android-Nachricht der 🐿️-Alarme trennt die Einträge mit einer Leerzeile und bricht den Text um (scrollbar, jeder Alarm bleibt lesbar).<br><b>v1.6.60</b>: Verkehrsmittel-Filter der Abfahrtslisten: An starken Stationen wie Hamburg Hbf laufen Züge, S-/U-Bahn, Stadtbusse und Fernbusse in einem Board durcheinander; zwei neue Knöpfe (🚏 in der Stationssuche und in der Datum-/Zeit-Zeile des Stationsreiters, auch in Fern-Stations-Reitern) wechseln per Antippen zwischen Alle (Standard), Züge (ICE, IC/EC/RJ, RE, RB), Busse (Stadtbus, Tram, S- und U-Bahn, Schiffe) und Fernbusse (Fernreisezüge, z. B. FLX); die Zuordnung kommt aus der Produkt-Klasse der Quelle (HAFAS-cls, VBB-Produkt), sonst entscheidet der Linienname; der Filter ist rein darstellerisch, Alarm-Prüfungen und gestellte Alarme bleiben unberührt, und er reist im Zustand-Export mit. Befund: NAH.SH kennt getrennte Stationen für Züge (Hamburg Hbf), Stadtbus-Haltestellen und den Fernbus-ZOB (eigene Station Hamburg Hauptbahnhof/ZOB, rund 260 m östlich), aber das Abfahrts-Board einer Station mischt die Produktarten.<br><b>v1.6.59</b>: Die Textauswahl-Sperre von v1.6.58 ist jetzt MINIMAL: Markieren bleibt überall möglich (Seiteninhalte, Listen, Verläufe, Reiter, Nachrichtenfenster), unterbunden ist es nur noch in den Knöpfen und in den Inhalten der App-Dialoge, wo langes Drücken sonst in den Android-Text-Auswahlmodus führt; das Kontextmenü bleibt ebenfalls überall möglich außer in Knöpfen und Dialogen (der Reiter-Rechtsklick zum Umbenennen am Rechner funktioniert wieder wie vorher).<br><b>v1.6.58</b>: Die drei Tiere 🦉/🕊️/🐿️ im Alarm-Knopf der Hauptleiste sitzen weiter außen in der Glocke und sind größer dargestellt, die Symbole sind besser zu erkennen; kurzes Antippen des Alarm-Knopfs wechselt jetzt den Modus ALLER drei Alarm-Arten gleichzeitig (alles an, dann nur Vibration, dann komplett aus, dann wieder alles an), dabei wird nur die Signalisierung zeitweise beschränkt, die Freigaben der einzelnen Alarme bleiben unverändert, gestellte Alarme bleiben gestellt und das Nachrichtenfenster bleibt immer an; langes Drücken von Knöpfen (z. B. den Favoritenknöpfen) löst nie mehr den Android-Text-Auswahlmodus aus (Text-Markierung und Auswahlmenü unterbunden, Eingabefelder bleiben normal bedienbar).<br><b>v1.6.57</b>: Das 🦉-Nachrichtenfenster nennt hinter der Eule direkt „Eulen-Alarm:“ und listet darunter jeden Wecker mit seinem Typ und lebenden Werten: Abstands-Radius mit Reststrecke („Abstand: 250 m (noch 800 m)“) bei laufendem GPS, Zeit-Wecker mit Countdown, unter 3 Minuten mit Sekunden („noch 2:31“); je Eintrag stehen ein Pause-Zeichen (ausgegraut bei aktivem, farbig bei pausiertem Wecker) und ein Lösch-✗ direkt im Fenster. Alle drei Alarm-Arten lassen sich je Eintrag pausieren und wieder aktivieren, in den Ausklapplisten, den Nachrichtenfenstern und den Dialogen; pausierte Alarme läuten nicht, Prüfungen und Ziele bleiben gestellt (Zeit-Wecker werden nativ abgemeldet und beim Aktivieren neu geplant). Die Fenster der Taube und des Eichhörnchens heißen „🕊️ Tauben-Alarm“ und „🐿️ Eichhörnchen-Alarm“, alle Meldungen nennen den Namen direkt hinter dem Tier; Reparatur der Tauben-Meldung (Abbruch durch eine ungesetzte Uhrzeit-Variable). Eichhörnchen-Alarme und die Art-Freigaben reisen im Zustand-Export mit. Hintergrund-Ortung repariert: In der App läuft bei gestellten Distanz-Weckern ein Ortungsdienst mit aktivem GPS, der die Position in die Seite schiebt und die Annäherung (250 m/500 m) auch bei ausgeschaltetem Display erkennt, auch ohne „Bei allen Zeiten“-Freigabe des Standorts.<br><b>v1.6.56</b>: Der Alarm-Knopf der Hauptleiste ist jetzt kompakt wie die anderen Knöpfe: eine Glocke als große Line-Art mit den drei Tieren 🦉/🕊️/🐿️ im Dreieck darin, der Punkt unter jedem Tier zeigt den individuellen Status der Art (grün = voller Alarm, orange = gedämpft, grau = gesperrt); Reparatur eines Fehlalarms: das Prüf-Board starker Stationen (Bus, U-/S-Bahn und Zug gemischt, z. B. Hamburg Hbf) wurde nur für ~27 Minuten abgefragt, sodass die überwachte Abfahrt gar nicht im Ausschnitt lag und fälschlich als Zugausfall gemeldet wurde, die Prüfung blättert das Board jetzt wie der Fahrplan-Dialog stückweise nach (max. 6 Seiten) und meldet fehlende Abfahrten nur noch bei vollständig abgedecktem Board.<br><b>v1.6.55</b>: Die drei Nachrichtenfenster (🦉/🕊️/🐿️) sind jetzt dreifach zu schließen: ✕ oben rechts wie bisher, Antippen neben das Fenster und horizontales Wischen (links oder rechts heraus); die Alarme bleiben in jedem Fall gestellt, das Fenster kommt beim nächsten Auslösen sicher zurück.<br><b>v1.6.54</b>: Eichhörnchen-Fehlalarm repariert: Ausfall- und Abweichungs-Meldungen auf Basis des Fehlens einer Abfahrt gibt es nur noch, wenn das Board rund um das Vorkommen Echtzeitdaten liefert UND der Reisetag heute ist; für kommende Tage steht im Fenster ein Hinweis (noch ohne Echtzeitdaten, Ausfall-Alarm frühestens am Reisetag) bzw. die Verbindung als Fahrplan-Eintrag, aber kein Alarm; alle Meldungen nennen die Verbindung präzise: am selben Tag „Verbindung um 07:38 Uhr fällt aus …“, an künftigen Tagen „Nächste Verbindung am Montag, 30.11., um 07:38 Uhr …“; die Alarm-Zeilen der drei Listen in der App brechen jetzt um statt mit „…“ abzukürzen, die Android-Nachricht zeigt den ganzen Text umgebrochen (BigText statt zeilenweise gekürzter Inbox-Stil).<br><b>v1.6.53</b>: Über-diese-App-Neuordnung: „Datenquellen im Detail“ und „Karten-Links“ stehen jetzt im Credits-Abschnitt (umbenannt von „Credits & Dank“), die Danke-Zeilen sind je Quelle in die Spezifikationen integriert (Reihenfolge der Datenquellen: DELFI, nah.sh, gtfs.de, OSM/Photon/Nominatim, OSRM, VBB, VVS, MVV, DVB, Donkey, KVG, Karten-Links, OSM-Grundlage); „Bekannt, aber (noch) nicht integriert“ bleibt bei Über diese App und nennt jetzt zuerst die Verkehrsverbünde, wichtiger noch die fehlenden Micromobilitäts-Anbieter Voi, Dott und Bolt bzw. Städte als gebündelte Anbieter, hoffentlich bald mit neuer Gesetzeslage durch die Referate Digitale Mobilität.<br><b>v1.6.52</b>: Die drei Alarm-Arten haben Tiere: 🦉 Eule = Stations-Alarme (wacht und weckt pünktlich), 🕊️ Brieftaube = Nach-Hause-Alarme (fliegt dir den Heimweg voraus), 🐿️ Eichhörnchen = Abfahrts-Alarme (sammelt und prüft Abfahrten); die Tiere stehen ganz vorn in den Listen, Kopfzeilen, dem dreigeteilten Alarm-Knopf, den Freigabe-Dialogen, den Alarm-Dialogen und allen Alarmmeldungen, die Hilfe stellt die drei in einem eigenen Absatz vor.<br><b>v1.6.51</b>: Listen-Blättern überall getrennt: ⬆️ Frühere ⬆️ steht ÜBER der Liste, ⬇️ Spätere ⬇️ DARUNTER (Ergebnisliste der Verbindungssuche und Abfahrtsliste des Stationsreiters, überall, wo die Liste in beide Richtungen wächst); die Fahrrad-/Roller-Schalter (🚲/🛴) zeigen ihren AUS-Zustand jetzt sichtbar als durchgestrichenes, gedimmtes Symbol.<br><b>v1.6.50</b>: Harmonisierte Kopfzeilen der drei Alarm-Listen („Stations-Alarme:“ / „Nach-Hause-Alarme:“ / „Abfahrts-Alarme:“) mit je drei Freigabe-Knöpfen 🔔 📳 📱 (Läuten, Vibration, Android-Benachrichtigung) für die ganze Art; der Alarm-Knopf der Hauptknopfleiste ist jetzt dreigeteilt (grün = voller Alarm, orange = gedämpft, grau = gesperrt), kurzer Druck beendet nur das laufende Läuten des ausgelösten Alarms, langer Druck öffnet den Freigabe-Dialog je Art; das Nachrichtenfenster im Programm bleibt von allen Freigaben unberührt und zeigt jede Auslösung immer; native Wecker, Geofence-Zäune und die 🕊️-Signale tragen die Freigaben mit (auch im Hintergrund); der Ziel-Hinweis der 🕊️-Liste ist ausgeschrieben und bricht um.<br><b>v1.6.49</b>: Eichhörnchen in Android komplett: Die 🐿️-Android-Nachricht zeigt je Alarm die Status-Zeile des Nachrichtenfensters (Fährt ✓/✗ · ab Station ✓/✗ · pünktlich ✓/✗ · von Bahn-/Bussteig ✓/✗, dahinter das Prüfalter in Minuten) und den erklärenden Text (letzte Meldung bzw. „alles planmäßig“); ein „Aktualisieren“-Knopf je Alarm prüft genau diesen sofort live (max. 3, wie die Wecker-Aktionen); das Antippen der Nachricht öffnet das 🐿️-Nachrichtenfenster in der App, auch wenn es per ✕ zugemacht war; im Fenster steht je Alarm jetzt immer eine erklärende Zeile (Meldung oder „alles planmäßig“, nach der ersten Prüfung).<br><b>v1.6.48</b>: Eichhörnchen wie die Alarmglocke: Ein 🐿️-Knopf je Station in der Kopfzeile des Stationsreiters statt einem Knopf an jeder Abfahrtszeile; der Dialog bietet direkt die Auswahl der dort gelisteten Verbindungen, zeitlich geordnet mit ihrer Abfahrtszeit, und das Antippen übernimmt Linie, Richtung und Abfahrtszeit der gewählten Verbindung.<br><b>v1.6.47</b>: Eichhörnchen-Fenster: Status-Zeile je Alarm (Fährt ✓/✗ · ab Station ✓/✗ · pünktlich ✓/✗ · von Bahn-/Bussteig ✓/✗, dahinter ↻ mit Prüfalter in Minuten für eine sofortige Prüfung genau dieses Alarms), Warntext rot; Titel des Alarms öffnet die Station mit direkt geöffnetem Fahrtverlauf dieser Linie; 🧭 am Ende der Überschrift öffnet den Routen-Dialog mit der Station als Start und der Endhaltestelle als Ziel; Eichhörnchen-Klassifikation repariert: ein gestrichener Plan-Eintrag mit daneben laufender Abfahrt (Bahnsteig-Abschnitts-Wechsel, Beispiel RE7 Hamburg Hbf Gleis 6D-F) ist keine Ausfall-Meldung mehr, sondern Bahnsteig-/Zeit-Abweichung.<br><b>v1.6.46</b>: Eichhörnchen-Dialog: Die Checkbox-Gruppe heißt jetzt „Alarm bei:“ und steuert NUR das Läuten (Zugausfall, Geänderte Abfahrtszeit, Anderer Bus-/Bahnsteig, Anderer Bahnhof); überwacht und im 🐿️-Nachrichtenfenster angezeigt wird trotzdem jede Abweichung, sobald der Alarm gestellt ist: nicht angehakte Abweichungen stehen als ℹ-zeile im Fenster, mehrere Abweichungen gleichzeitig werden gemeinsam gemeldet, die höchste angehakte Art läutet.<br><b>v1.6.45</b>: Eichhörnchen-Alarm unterscheidet jetzt die ART der Abweichung (DB-Daten: Echtzeit-Streichungs-Kennzeichen, geplanter vs. Echtzeit-Steig, DB-Störungstexte): Zugausfall, anderer Bahnhof, anderer Bus-/Bahnsteig, geänderte Abfahrtszeit; im 🐿️-Dialog entscheidet unter der Tagesauswahl die neue Checkbox-Gruppe „Melden bei“, welche Arten überhaupt läuten (Haken weg unterdrückt nur diese Meldung, Prüfung und Alarm laufen weiter; Beispiel RE7: nur Gleisänderung, ohne Zeitänderung löst jetzt „Anderer Bus-/Bahnsteig“ aus statt einer pauschalen Verspätungsmeldung); Fern-Stationen zeigen jetzt ihre Gleise/Kanten (HAFAS-Lieferung war bisher nicht normalisiert, Hamburg Hbf zeigte gar keinen Steig; Echtzeit-Steig gewinnt, Gleisänderungen sofort sichtbar); Fern-Stationen bekamen den Einzelfahrt-Verlauf (Fahrtverlauf über nah.sh-JourneyDetails, previously landeten Fern-Fahrten im KVG-Zweig ohne Verlauf, Beispiel RE7 ab Hamburg Hbf).<br><b>v1.6.44</b>: Alle drei Alarm-Arten (🦉, 🕊️, 🐿️) melden sich doppelt: im In-App-Popup UND im Android-Benachrichtigungszentrum, wo jede Art ihren eigenen Platz behält und ihre Updates selbst hineinschreibt (🦉 ein Sammelplatz für alle Wecker, 🕊️ für alle Finde-nach-Hause-Funde, 🐿️ für alle Eichhörnchen-Alarme); je Alarm entscheidet die neue Checkbox „In Android benachrichtigen“ (in allen Alarm-Dialogen, neben „Eigenes Nachrichtenfenster“), ob dessen Meldungen in Android stehen – Haken weg blendet nur die Android-Benachrichtigung aus, der Alarm selbst läuft weiter (Läuten, Vibration und In-App-Fenster bleiben); ohne mindestens einen angehakten Alarm einer Art verschwindet deren Platz im Benachrichtigungszentrum.<br><b>v1.6.43</b>: Eichhörnchen-Dialog: Die mitgegebene Verbindungszeit (z. B. die im Stationsreiter gewählte Abfahrtszeit, Beispiel 07:30 Uhr um 0:05 Uhr) ist jetzt die Referenz für ALLE Wochentage, je Tag startet die Auswahl auf der Uhrzeit, die dieser Zeit am nächsten liegt (Gleichstand gewinnt die spätere, z. B. wenn der Zug am Wochenende anders fährt); das ⚠ „Uhrzeit am Vortag“ entfiel, per Definition liegt jede wählbare Uhrzeit immer am angewählten Tag; ◀/▶ bleiben am selben Wochentag und laufen im Kreis (nach der letzten Uhrzeit weiter mit der ersten ab 0 Uhr aufsteigend, vor der ersten weiter mit der letzten absteigend); der Tagesfahrplan wird an starken Haltestellen Stück für Stück nachgeladen (Board liefert max. 120 Abfahrten je Anfrage), bis der ganze Tag in der Auswahl steht.<br><b>v1.6.42</b>: Routing-Ziel wird jetzt immer erreicht: Endet eine Verbindung nach dem letzten Fahrbein neben dem echten Ziel (Bahnhöfe-Router, Beispiel UKSH: Endstation war der Busstop Hbf/Kaistraße, 2,4 km vor dem Ziel), baut die App die Ziel-Anbindung selbst an (Fußweg, eigenes Fahrrad oder im Leih-Modus eine Donkey-Kette: Fußweg zur nächsten Ausleih-Station mit freiem Rad, Radfahrt zur zielnächsten Rückgabe-Station, Fußweg ans Ziel, mit Minuten und verschobener Ankunft); NAH.SH-Fahrrad-Beine zur Adresse sind für Donkey-Räder Fantasie und werden im Leih-Modus durch echte Stationen ersetzt; Reparatur: delfirouting 0.2.17 kennt die Abfahrtszeit als „time=“ (die App sendete noch „dep=“, der Router fiel damit in jeder Suche aus); alle drei Alarm-Arten (🦉, 🕊️, 🐿️) haben je ein eigenes Nachrichtenfenster und je Alarm eine Checkbox „Eigenes Nachrichtenfenster“ (Haken weg = Fenster weg bis zum nächsten Auslösen, dann steht es wieder sicher da); im 🐿️-Fenster prüft ↻ je Alarm die Verbindung sofort live über alle Kataloge.<br><b>v1.6.41</b>: Reparatur: packDfrEntries baute die delfirouting-URL ohne „?“ (delfirouting.phpdep=… statt ?dep=…), damit scheiterte JEDE delfirouting-Abfrage der Eichhörnchen-Kataloge und der Stationsreiter-Fallbacks seit v1.6.40 still mit „Antwort nicht lesbar“; ein Zeichen Fix, alle Katalog-Fallbacks funktionieren jetzt (Live-Test Hamburg Hbf: +10 min 22 Abfahrten, Folgetag 07:30 40 Abfahrten bei gestörtem nah.sh).<br><b>v1.6.40</b>: Stationsreiter: Fahrplan-Katalog-Chips (🌐 Alle / nah.sh / delfirouting) in der Datum-/Zeit-Zeile; Fern-Stationen nutzten die Auswahl bisher gar nicht (toter Pfad), der delfirouting-Fallback greift jetzt auch, wenn nah.sh nur Jetzt-Abfahrten lieferte; Eichhörnchen-Prüfung fragt alle Kataloge parallel ab und feuert bei Abweichung sofort (Widerspruch der anderen Quelle steht in der Meldung).<br><b>v1.6.39</b>: Ausmisten: Hilfe gestrafft und in thematische Bedienungs-Absätze plus diese Feature-Liste gegliedert; Titel „CitySurfers LIVE“ ohne Zusatz „Kiel“, Android-Release-Titel angepasst.<br><b>v1.6.38</b>: Fahrplan-Kataloge des Eichhörnchen-Alarms (Chips 🌐 Alle / nah.sh / delfirouting im 🐿️-Dialog, Echtzeitprüfung als Kette mit Fallback); Datum-/Zeit-Auswahl der Stationsreiter fällt bei Störung ebenfalls auf delfirouting zurück.<br><b>v1.6.37</b>: Datum- und Zeit-Auswahl der Abfahrten in eigener Zeile im Stationsreiter (Datum, Zeit, „Jetzt“, ↻), je Haltestelle.<br><b>v1.6.36</b>: Zeit-Auswahl der Abfahrten im Stationsreiter (Uhrzeit-Anker, Folgetag-Regel ab 6 h).<br><b>v1.6.35</b>: Eichhörnchen-Fahrplan für Fern-Stationen und Züge (gespeicherte Haltestellen-Kennung statt Namenssuche); Nachrichtenfenster öffnet nur noch beim Auslösen; drei eigene Android-Nachrichten (🦉, 🕊️, 🐿️).<br><b>v1.6.34</b>: Fern-Stationen im 30-km-Radius um eine entfernte Adresse automatisch nachladen und in die Suche mischen.<br><b>v1.6.33</b>: Eichhörnchen 🐿️ als drittes Symbol in der Statusleiste (Liste aller Alarme, ✎, ✗); Fix: Fern-Stationen-Tafeln ließen die App nicht mehr einfrieren (Folgefahrten-Retry-Schleife, 60-s-Cooldown).<br><b>v1.6.32</b>: Symbolwechsel vom Paket 📦 zum Eichhörnchen 🐿️ (Eichhörnchen-Alarm), Funktion unverändert.<br><b>v1.6.31</b>: Eichhörnchen-Alarm für regelmäßige Verbindungen: 🐿️-Knopf an jeder Abfahrtszeile, je Wochentag eine Abfahrt (◀/▶), Checkboxen, Überwachungsfenster, unbeschränkte Gültigkeit, eigenes Nachrichtenfenster.<br><b>v1.6.30</b>: Reiter unabhängig von Auswahlen: Suchfeld und Felder beeinflussen keine offenen Reiter mehr, Unter-Reiter schließen nur über ihr eigenes ✕.<br><b>v1.6.29</b>: Lange Namen umbrechen statt abschneiden; eigene Start- und Ziel-Zeile im Gesamtrouten-Verlauf.<br><b>v1.6.28</b>: Raum-Zeit-Prognose wechselt überall im Sekundenwechsel mit Live; live korrigierte Ziel-Ankunft; Anschluss-Alternativen bei gefährdetem Anschluss.<br><b>v1.6.27</b>: Verspätung der ersten Fahrt schiebt den Aufbruch nach hinten (⚠-Chip, Countdown und Warnkasten bewerten verspätungsbereinigt).<br><b>v1.6.26</b>: Prognose-Strahl im Einzellinien-Verlauf schreitet immer mit der Uhr fort, GPS schiebt die Spitze nur nach vorn.<br><b>v1.6.25</b>: Strecken bis 7 Gehminuten wieder als Fußweg (Ausnahmen am Umstieg und Start aus Zeitdruck; Ziel-Zubringer immer Fußweg).<br><b>v1.6.24</b>: Externes Routing je Weg-Abschnitt (Karten-Symbol im Verlauf), Pfeil statt Richtungs-Wort, keine Umwege vom Ziel weg.<br><b>v1.6.23</b>: Verlaufs-Strahl auch im Stations-Reiter, Reiter überleben den Neustart, jede Station als eigener Reiter.<br><b>v1.6.22</b>: Router Alle fragt alle passenden Router parallel ab (Dubletten raus, gemeinsame Sortierung); kurze Verpasst-Hinweise.<br><b>v1.6.21</b>: 5 bis 6 Routen durch automatisches Weitersuchen; ◀ Frühere / ＋ Weitere an der Liste; Kontrollen lösen keine Suche mehr aus (▶).<br><b>v1.6.20</b>: JETZT-Modus (Zeit läuft mit), nicht erreichbare Verbindungen ein- und ausblendbar.<br><b>v1.6.19</b>: Fahrrad- und Roller-Beine auf allen Routern selbst gerechnet; Scooter-Links öffnen per intent direkt die Anbieter-App.<br><b>v1.6.18</b>: Vielfältige Verbindungssuche (mindestens 10 Treffer, 3 verschiedene Einstiege, Suche von bis zu drei nächsten Haltestellen), Sortier-Block.<br><b>v1.6.17</b>: Strahl-Spitze zeigt exakt die GPS-Projektion (Zeit nur bei unsicherer Geometrie); Regenschirm-Reparatur.<br><b>v1.6.16</b>: GPS-ehrlicher Aufbruch-Hinweis („Schon aufgebrochen“), Strahl im Fahrtverlauf, VBB-Wunschzeit via departure.<br><b>v1.6.15</b>: delfirouting-Aufbruch- und Ankunftszeiten selbst gerechnet, echte Bahnhöfe per Umkreissuche, zwei getrennte Zubringer-Schalter.<br><b>v1.6.14</b>: Zusatz-Verbindungen ab der Haltestelle neben dir (bis 300 m, zweite Suchrunde).<br><b>v1.6.13</b>: Leih-Modus-Direktweg mit Ausleih- und Rückgabestation; schnellerer Direktweg verdrängt die Liste nicht mehr.<br><b>v1.6.12</b>: On-Demand-Suche (▶ statt Auto), alle Kontrollen oben im Route-Reiter, Direktweg-Karte, ☂ Regenschirm.<br><b>v1.6.11</b>: Raum-Zeit-Strahl in beiden Verläufen, automatische Aktualisierung (15 s sichtbar, 60 s Hintergrund), M:SS-Countdowns.<br><b>v1.6.10</b>: delfirouting plant die Zubringer im Modus der Verbindungssuche.<br><b>v1.6.9</b>: MM-Dialog und MM-Fahrtverlauf im Verlaufs-Design.<br><b>v1.6.8</b>: Punkt 2 und Punkt 3 des MM-Routings als Suchlisten.<br><b>v1.6.7</b>: GPS-Vorhersage an der Einstiegsstation aus; Fortschrittsstrahl läuft immer kontinuierlich mit.<br><b>v1.6.6</b>: Strahl ohne Lücken, Quer-Striche mittig.<br><b>v1.6.5</b>: Gesamtfahrtverlauf im Zeilen-Layout der Einzelfahrten (Gep., Aktuell, Abweichung, Countdown).<br><b>v1.6.4</b>: Echte Aufbruchzeit, Countdown-Chips, Gep./Aktuell auch zugeklappt, Verpasstes ausgeblendet.<br><b>v1.6.3</b>: delfirouting-Fahrten mit Linie und Richtung, ⤢-Knopf für den ganzen Lauf, Umstiegs-Fußwege.<br><b>v1.6.1</b>: Sortier-Knöpfe ⭐ / ⏱ / 🚀 / 🔁 sortieren sofort ohne neue Suche.<br><b>v1.6.0</b>: Router-Wahl im Routing-Dialog (Chips, Auto-Kette mit delfirouting, Klartext statt stiller Ersatzsuche).<br><b>v1.5.5</b>: Regionale Router der Verbindungssuche (VBB für Berlin/Brandenburg, H9220-Heilung über Bahnhöfe, angenäherte Ankunftssuche).<br><b>v1.5.3</b>: delfiproxy.php (serverseitiger DELFI-Pool im nah.sh-Gebiet) und Fehler-Markierung der Datenquellen-LEDs.<br><b>v1.5.2</b>: Verspätungs-Overlay gtfs.de bundesweit für Fern-Stationen.<br><b>v1.5.1</b>: MVV München als Regiondienst.<br><b>v1.5.0</b>: Bundesweite Fern-Stationen ab 3 Buchstaben, Datenquellen-LEDs, Kurzzeichen der Regiondienste.<br><b>v1.4.18</b>: Quellen-Filter und zweizeilige Trefferzeilen.<br><b>v1.4.17</b>: Fixierter Punkt 2 und Rad-Überblick im Routing-Dialog.<br><b>v1.4.16</b>: Donkey-App-Link (🫏), Rad-Namen, Knopf-Breite.<br><b>v1.4.15</b>: Farbige Reiter und Knopf-Umbruch.<br><b>v1.4.14</b>: MM-Reiter und Leihstationen in der Stationssuche; 🚲 MM als fester fünfter Knopf.<br><b>v1.4.12</b>: Leihfahrrad-Routing heißt Micromobility-Routing; GPS-Knöpfe mit voller Feld-Mechanik.<br><b>v1.4.11</b>: Drei Wege zur Karte (uMap-Chips, 🧭-Menü, geo:-Übergabe) und Akku-Farben auf den Karten.");
   h += '<div class="rowinfo dim">' + escapeHtml((document.querySelector(".verline") || {}).textContent || "CitySurfers LIVE") + "</div>";
   return h;
 }
@@ -17466,7 +17564,7 @@ function openBikeDlg(which, ctx) {
   function updateBkGpsBtns() {
     wrap.querySelectorAll("[data-bkgps]").forEach(b => {
       const f = b.dataset.bkgps;
-      const s = gpsLocalBtnState(st.gpsPos[f]);
+      const s = gpsLocalBtnState(st.gpsPos[f], "bk:" + f);   // v1.6.77: gruen = laeuft laufend nach, gelb = pausiert
       b.className = "achip rtgps" + gpsBtnCls(s);
       b.title = bkGpsTitleOf(f, s);
     });
@@ -17474,13 +17572,13 @@ function openBikeDlg(which, ctx) {
   function bkGpsTitleOf(f, s) {
     const w = f === "start" ? "Start" : "Ziel";
     return s === "off" ? "GPS-Position als " + w + " des Micromobility Routing übernehmen: schaltet nötigenfalls das GPS ein und " +
-        (f === "start" ? "sucht die Räder um die Position" : "lädt die Rückgabe-Stationen um die Position") + " (dasselbe wie der oberste Eintrag der Liste)"
-      : s === "stale" ? "Position ist weggewandert: Druck ortet neu und " +
-        (f === "start" ? "übergibt die neue Position an die Räder-Suche" : "lädt die Rückgabe-Stationen um die neue Position")
-      : s === "ok" ? "GPS-Übernahme läuft, die Position ist aktuell: Druck beendet nur diese Übernahme (" + w + " zurück auf die letzte Auswahl, das GPS selbst bleibt an)"
+        (f === "start" ? "sucht die Räder um die Position" : "lädt die Rückgabe-Stationen um die Position") + " – der Knopf wird grün und führt die Position laufend nach"
+      : s === "stale" ? "GPS-Übernahme pausiert (Position bleibt stehen): Druck übernimmt frisch und führt wieder laufend nach" +
+        (f === "start" ? " (Räder-Suche um die neue Position)" : " (Rückgabe-Stationen um die neue Position)")
+      : s === "ok" ? "GPS-Übernahme läuft: Die Position wird laufend nachgeführt – Druck pausiert (gelb), die Position bleibt stehen"
       : "Ortung läuft …";
   }
-  function adoptGPSField(f, p) {
+  function adoptGPSField(f, p, quiet) {   // v1.6.77: quiet = laufende Follow-Uebernahme ohne Hinweis
     if (!p || p.lat == null) { setLocNote("Keine GPS-Position vorhanden. GPS (◎) einschalten oder " + (f === "start" ? "den Start" : "das Ziel") + " über Adresse/Station wählen."); return; }
     const pos = { lat: p.lat, lon: p.lon, acc: Math.round(p.accuracy || 0), ts: Date.now() };
     if (f === "start") {
@@ -17490,14 +17588,16 @@ function openBikeDlg(which, ctx) {
       st.gpsPos.start = pos;
       donkeyCache = { ts: 0, d: null };   // Räder-Suche im neuen Bereich neu holen
       buildFromSel(); refreshAll();
-      setLocNote("📍 GPS-Position (±" + pos.acc + " m) als Start übernommen, Räder-Suche und Routen laufen damit. Der Knopf ist grün, solange die Position aktuell ist, und wird gelb, sobald sie um mehr als " + GPS_STALE_M + " m wegwandert.");
+      gpsFollowOn("bk:start", pos);   // v1.6.77: gruen = laufendes Nachfuehren
+      if (!quiet) setLocNote("📍 GPS-Position (±" + pos.acc + " m) als Start übernommen, Räder-Suche und Routen laufen damit. Der Knopf ist grün und führt die Position laufend nach; Druck pausiert (gelb).");
     } else {
       if (st.dest && !st.destGps) st.gpsBak.dest = st.dest;
       st.dest = { name: "📍 GPS-Position", lat: pos.lat, lon: pos.lon };
       st.destGps = true;
       st.gpsPos.dest = pos;
       buildToSel(); renderDrop();
-      setLocNote("📍 GPS-Position (±" + pos.acc + " m) als Ziel übernommen, Rückgabe-Stationen um das Ziel geladen.");
+      gpsFollowOn("bk:dest", pos);   // v1.6.77: gruen = laufendes Nachfuehren
+      if (!quiet) setLocNote("📍 GPS-Position (±" + pos.acc + " m) als Ziel übernommen, Rückgabe-Stationen um das Ziel geladen.");
     }
     updateBkGpsBtns();
   }
@@ -17517,14 +17617,19 @@ function openBikeDlg(which, ctx) {
     updateBkGpsBtns();
   }
   function bkGpsClick(f) {
-    const s = gpsLocalBtnState(st.gpsPos[f]);
+    const s = gpsLocalBtnState(st.gpsPos[f], "bk:" + f);
     if (s === "busy") return;
-    if (s === "ok") { endGPSField(f); return; }
+    if (s === "ok") {   // v1.6.77: gruen = laeuft regelmaessig nach, Druck pausiert (gelb), Position bleibt stehen
+      gpsFollowOff("bk:" + f);
+      setLocNote("GPS-Übernahme für " + (f === "start" ? "den Start" : "das Ziel") + " pausiert (Knopf gelb), die Position bleibt stehen. Erneuter Druck übernimmt frisch und führt wieder laufend nach.");
+      return;
+    }
     if (gpsState === "on" && myPos && (myPos.accuracy == null || myPos.accuracy <= GPS_ACC_DIRECT_M)) {
       adoptGPSField(f, myPos);
       return;
     }
-    gpsTakeOverFor("bk:" + f);   // grau/stale: Uebernahme (bei grober Ortung GPS-Dialog, gelb via stiller Nachodung)
+    gpsFollowOn("bk:" + f, myPos);   // grau/stale: Uebernahme (bei grober Ortung GPS-Dialog), danach laeuft das Nachfuehren mit
+    gpsTakeOverFor("bk:" + f);
   }
   wrap.querySelectorAll("[data-bkgps]").forEach(b => b.addEventListener("click", () => bkGpsClick(b.dataset.bkgps)));
   // Auswahl-Tasten wie im allgemeinen Route-Dialog (v1.4.5): openRoutePicker wird
@@ -18007,7 +18112,7 @@ function openBikeDlg(which, ctx) {
     st.gpsPos.start = { lat: st.anchor.lat, lon: st.anchor.lon, acc: null, ts: Date.now() };   // v1.4.12: als GPS vorbefuellte Felder zaehlen als Übernahme
   if (st.destGps && st.dest && st.dest.lat != null)
     st.gpsPos.dest = { lat: st.dest.lat, lon: st.dest.lon, acc: null, ts: Date.now() };
-  bkGpsAdoptFn = (f, p) => adoptGPSField(f, p);
+  bkGpsAdoptFn = (f, p, quiet) => adoptGPSField(f, p, quiet);
   bkGpsBtnRefreshFn = () => { if (document.getElementById("bikeDlg")) updateBkGpsBtns(); };
   buildFromSel(); refreshAll(); fillAllWrap(); updateBkGpsBtns(); updateBkFixBtn();
 }
@@ -19156,17 +19261,17 @@ function routeFieldHTML(which) {
     '<button class="achip" data-rtpick="stopfav:' + which + '">⭐ Station</button>' +
     routeGpsChipHTML(which) + '</div>';
 }
-// GPS-Knopf fuer Start/Ziel im Route-Dialog: grau = aktuelle Position uebernehmen,
-// gelb = neu orten ohne Dialog (Position hat sich geaendert), gruen = die
-// Uebernahme NUR dieses Feldes beenden (das GPS selbst bleibt an).
+// GPS-Knopf fuer Start/Ziel im Route-Dialog (v1.6.77): grau = Position uebernehmen,
+// gruen = laeuft regelmaessig mit der Position mit (Druck pausiert, gelb),
+// gelb = pausiert, Druck uebernimmt frisch und fuehrt wieder laufend nach.
 // ✕ (data-rtclear) nimmt die Auswahl zurueck.
 let gpsTakeWhich = "start";   // Start/Ziel, fuer das die laufende GPS-Uebernahme gilt
 function routeGpsChipHTML(which) {
   const sel = routeSel[which];
-  return '<button class="achip rtgps' + gpsBtnCls(gpsLocalBtnState(sel && sel.gps ? sel : null)) +
+  return '<button class="achip rtgps' + gpsBtnCls(gpsLocalBtnState(sel && sel.gps ? sel : null, "route:" + which)) +
     '" data-rtgps="' + which + '" title="GPS-Position als ' +
     (which === "start" ? "Start" : "Ziel") +
-    ': grau = übernehmen, gelb = neu orten (ohne Dialog), grün = Übernahme für dieses Feld beenden">◎ GPS</button>';
+    ': grau = übernehmen, grün = läuft laufend mit der Position mit (Druck pausiert), gelb = pausiert, Druck übernimmt frisch und läuft wieder laufend nach">◎ GPS</button>';
 }
 // GPS-Sortier-Ursprung je Feld der Start-/Ziel-AUSWAHL (Route-Dialog): Drei
 // Zustaende je Feld, unabhaengig vom globalen GPS-Schalter (kvg-rtpickgps).
@@ -19178,40 +19283,39 @@ function routePickGpsState(which) {
   if (gpsState === "searching") return "busy";
   const st = routePickGps[which];
   if (!st) return "off";
-  if (gpsState === "on" && myPos && dist(myPos, st) > GPS_STALE_M) return "stale";
+  if (gpsState !== "on" || !gpsFollow["rpick:" + which]) return "stale";   // v1.6.77: gelb = pausiert, gruen = laeuft laufend nach
   return "ok";
 }
 function routePickGpsTitle(which) {
   const st = routePickGpsState(which);
   const w = which === "start" ? "Start" : "Ziel";
-  return st === "ok" ? "GPS-Sortierung der " + w + "-Auswahl läuft – Druck beendet nur diese Übernahme (Treffer wieder alphabetisch, GPS bleibt an)"
-    : st === "stale" ? "Position weggewandert – Druck übernimmt die neue Position (Treffer neu nach Entfernung)"
+  return st === "ok" ? "GPS-Sortierung der " + w + "-Auswahl läuft regelmaessig mit der Position mit – Druck pausiert (gelb), der Ursprung bleibt stehen"
+    : st === "stale" ? "GPS-Sortierung pausiert (Ursprung bleibt stehen) – Druck übernimmt frisch und führt wieder laufend nach"
     : st === "busy" ? "Ortung läuft …"
-    : "GPS-Position als Sortier-Ursprung der " + w + "-Auswahl übernehmen – Treffer stehen dann nach Entfernung";
+    : "GPS-Position als Sortier-Ursprung der " + w + "-Auswahl übernehmen – der Knopf wird grün und führt die Position laufend nach";
 }
 function pickOrigin(which) { return (routePickGps && routePickGps[which]) || null; }
 function routePickGpsClick(which) {
   const st = routePickGpsState(which);
   if (st === "busy") return;
-  if (st === "ok") {
-    routePickGps[which] = null;
-    saveRoutePickGps();
-    updateGpsBtns(true);
+  if (st === "ok") {   // v1.6.77: gruen = laeuft regelmaessig nach, Druck pausiert (gelb), Ursprung bleibt stehen
+    gpsFollowOff("rpick:" + which);
     setLocNote("GPS-Sortierung der " + (which === "start" ? "Start" : "Ziel") +
-      "-Auswahl beendet – Treffer stehen wieder alphabetisch bzw. nach Ähnlichkeit. Das GPS selbst bleibt an.");
+      "-Auswahl pausiert (Knopf gelb), der Ursprung bleibt stehen. Erneuter Druck übernimmt frisch und führt wieder laufend nach.");
     return;
   }
-  gpsTakeOverFor("rpick:" + which);   // grau: übernehmen, gelb: neu übernehmen
+  gpsFollowOn("rpick:" + which, myPos);   // gelb/grau: frisch uebernehmen, danach laeuft das Nachfuehren mit
+  gpsTakeOverFor("rpick:" + which);
 }
-function routePickGpsAdopt(which, p) {
+function routePickGpsAdopt(which, p, quiet) {   // v1.6.77: quiet = laufende Follow-Uebernahme ohne Hinweis
   if (!p) return;
   routePickGps[which] = { lat: p.lat, lon: p.lon, acc: Math.round(p.accuracy || 0), t: Date.now() };
   saveRoutePickGps();
   updateGpsBtns(true);
-  setLocNote("📍 GPS-Position (±" + Math.round(p.accuracy || 0) + " m) als Sortier-Ursprung der " +
+  if (!quiet) setLocNote("📍 GPS-Position (±" + Math.round(p.accuracy || 0) + " m) als Sortier-Ursprung der " +
     (which === "start" ? "Start" : "Ziel") + "-Auswahl übernommen – Treffer nach Entfernung.");
 }
-function routeGpsSet(which, p) {
+function routeGpsSet(which, p, quiet) {
   if (!p) return;
   const e = routeSel[which] && routeSel[which].gps ? routeSel[which] : {};
   e.kind = "addr"; e.gps = true;
@@ -19228,13 +19332,13 @@ function routeGpsSet(which, p) {
   if (w) w.innerHTML = routeDlgHTML();   // Feldzeile (mit x) neu rendern
   else rtdUpdate();   // v1.6.12: kein Dialog offen – Inline-Felder oben im Route-Reiter auffrischen
   updateGpsBtns(true);
-  setLocNote("📍 GPS-Position (±" + Math.round(p.accuracy || 0) + " m) als " +
-    (which === "start" ? "Start" : "Ziel") + " der Route übernommen.");
+  if (!quiet) setLocNote("📍 GPS-Position (±" + Math.round(p.accuracy || 0) + " m) als " +
+    (which === "start" ? "Start" : "Ziel") + " der Route übernommen.");   // v1.6.77: quiet = laufende Follow-Uebernahme ohne Hinweis
 }
 function routeGpsAdopt(p) { routeGpsSet(gpsTakeWhich, p); }
 function routeGpsBtn(which) {
   gpsTakeWhich = which;
-  gpsBtnClick("route", routeSel[which] && routeSel[which].gps ? routeSel[which] : null);   // grau: übernehmen, gelb: neu orten, grün: Übernahme beenden
+  gpsBtnClick("route", routeSel[which] && routeSel[which].gps ? routeSel[which] : null);   // v1.6.77: grau: übernehmen + laufend nachführen, grün: Druck pausiert (gelb), gelb: frisch + wieder laufend
 }
 let routeAltCtx = null;   // v1.6.28: Anschluss-Alternativen { line, exitName, exitLat, exitLon } oder null
 function routeAltButtonsHTML() {   // v1.6.28: zusaetzliche Start-Optionen im gewohnten Dialog
@@ -19734,7 +19838,7 @@ updateGpsBtns(true);
   dauerhaft erreichbar unter
   <a href="https://pixcaelium.timo-damm.de/apps/citysurfers/cslk.apk" rel="noopener">https://pixcaelium.timo-damm.de/apps/citysurfers/cslk.apk</a>
   (im selben Verzeichnis wie diese Seite).
-  <div class="verline">CitySurfers LIVE · Version 1.6.76 · Build: 29.11.2026</div>
+  <div class="verline">CitySurfers LIVE · Version 1.6.77 · Build: 30.11.2026</div>
 </div>
 </body>
 </html>
