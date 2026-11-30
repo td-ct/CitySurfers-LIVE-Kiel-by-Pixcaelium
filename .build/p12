@@ -1,1558 +1,371 @@
- '">' + actC + '</span></span>' +
-    mmDelaySpanHTML(pred ? Math.round((pred.arrMs - mm.planArrMs) / 60000) : null, !!pred) +
-    '<span class="rtsmall">🚲 Micromobility Routing · ' + mm.tot + ' min · ' +
-    (mm.bike.t === "ebike" ? "E-Bike" : "Standardrad") +
-    (mm.bike.fu != null ? " · Akku " + mm.bike.fu + " %" : "") + '</span></div>';
-  h += '<div class="rtrail mmrail"><i class="rtspine"></i><i class="rtdot"></i>' +
-    '<div class="rtlegend" title="Spalten wie im Fahrtverlauf: Geplant (bei Übernahme der MM-Route berechnet), aktuell bzw. prognostiziert (kursiv = Raum-Zeit-Prognose deiner GPS-Bewegung, einen Fahrplan gibt es hier nicht), Abweichung (gelb = knapp, rot ab 5 min, zu früh blau, pünktlich grün), dahinter der Sekunden-Countdown bis 3:00 Minuten"><span class="lgep">Gep.</span><span class="lakt">Aktuell</span></div>';
-  const leg = si => '<i class="rtleg"><i class="rfill" data-rsi="' + si + '"></i></i>';
-  h += '<div class="routesec" data-rsi="0">' + leg(0) + '<i class="rtc rttop"></i>' +
-    '<div class="rtprow" data-mmsrow="0" data-mmplan="' + Math.round(t0) + '">' +
-      '<span class="tgep" title="Moment der Übernahme: geplanter Aufbruch zum Abholrad">' + esc(mmClockOfMs(t0)) + "</span>" +
-      '<span class="takt dim" title="Aufbruch war bei der Übernahme; ohne Fahrplan gibt es hier nichts vorauszusagen">' + esc(mmClockOfMs(t0)) + "</span>" +
-      '<span class="rtnamev">📍 <b>Start:</b> ' + esc(String(mm.from.name)) + "</span></div>" +
-    '<div class="bksub">🚶 Fußweg ' + legTxt(mm.legs && mm.legs[0], mm.w1) + "</div></div>";
-  h += '<div class="routesec" data-rsi="1">' + leg(1) + '<i class="rtc rttop"></i>' +
-    mmRowHTML(1, t1, predOf("bike"),
-      '<span class="rtnamev" title="Abhol-Station des Rads (das Rad selbst steht in der Unterzeile, ohne Kurz-ID im Klartext)">🚲 <b>Abholung:</b> ' + esc(abholName) + "</span>",
-      "Geplante Ankunft am Abholrad (bei Übernahme berechnet)",
-      "Aktuelle Ankunft am Abholrad aus deiner GPS-Bewegung (kursiv = Raum-Zeit); ohne Live-Ortung gilt der Plan") +
-    '<div class="bksub">' + (mm.bike.t === "ebike" ? "⚡ E-Bike" : "🚲 Standardrad") +
-      (mm.bike.n ? " " + esc(String(mm.bike.n)) : "") +
-      (mm.bike.fu != null ? " · Akku " + mm.bike.fu + " %" : "") +
-      (mm.bike.rm != null ? " · ca. " + Math.max(1, Math.round(mm.bike.rm / 1000)) + " km Reichweite" : "") +
-      donkeyDlChip(mm.bike) + "</div></div>";
-  h += '<div class="routesec" data-rsi="2">' + '<i class="rtleg"><i class="rfill" data-rsi="1"></i></i><i class="rtlnk"></i>' +
-    mmRowHTML(2, t2, predOf("ride"),
-      '<span class="rtnamev">🔧 Ausleihen + Zurückgeben<span class="rtnsub"> · Fahrtbeginn nach +' + mm.handle + " min</span></span>",
-      "Geplanter Beginn der Radfahrt (Ausleihen und Zurückgebens des Rads)",
-      "Aktueller Beginn der Radfahrt aus deiner GPS-Bewegung (kursiv = Raum-Zeit); ohne Live-Ortung gilt der Plan") + "</div>";
-  h += '<div class="routesec" data-rsi="3">' + leg(2) + '<i class="rtc rttop"></i>' +
-    mmRowHTML(3, t3, predOf("drop"),
-      '<span class="rtnamev">■ <b>Rückgabe:</b> ' + esc(String(mm.drop.name)) + "</span>",
-      "Geplante Ankunft an der Rückgabe-Station (bei Übernahme berechnet)",
-      "Aktuelle Ankunft an der Rückgabe-Station aus deiner GPS-Bewegung (kursiv = Raum-Zeit); ohne Live-Ortung gilt der Plan") +
-    '<div class="bksub">🚴 Radfahrt ' + legTxt(mm.legs && mm.legs[1], mm.rb) + " · " + (mm.bike.t === "ebike" ? "22" : "17") + " km/h</div></div>";
-  h += '<div class="routesec rtlast" data-rsi="4">' + leg(2) + '<i class="rtc rtbot"></i>' +   // v1.6.9: Bein bis zum Ziel-Ring, der Strahl schließt jetzt physisch an
-    mmRowHTML(4, mm.planArrMs, predOf("dest"),
-      '<span class="rtnamev">🎯 <b>Ziel:</b> ' + esc(String(mm.dest.name)) + "</span>",
-      "Geplante Ankunft am Ziel (bei Übernahme berechnet)",
-      "Aktuelle Ankunft am Ziel aus deiner GPS-Bewegung (kursiv = Raum-Zeit); ohne Live-Ortung gilt der Plan") +
-    '<div class="bksub">🚶 Fußweg ' + legTxt(mm.legs && mm.legs[2], mm.w2) + "</div></div>";
-  h += '<div class="routesec" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">' +
-    ' <a class="achip" data-uumaplive="1" target="_blank" rel="noopener" href="' + bikeUmapURL(mmUmapFeats(mm), mm.umapCenter) +
-    '" title="4-Punkte-Übersicht auf uMap, beim Öffnen wird die momentane GPS-Position frisch abfragt und als fünfter Punkt 📍 mitgesetzt (die Berechtigung fragt diese Seite ab, uMap braucht keine eigene)">🗺 uMap: 4-Punkte-Route</a>' +
-    rtAppChipsHTML([mm.from, mm.bike, mm.drop, mm.dest], "bike") +
-    "</div>";
-  h += "</div></div>";   // rtrail + routecon zu
+: …“ mit den abgelehnten Linien samt Grund (Tempo, Zeitfenster, Gegenrichtung, Score).");
+  h += P("<b>Die drei Alarm-Tiere (v1.6.52):</b> Jede Alarm-Art hat ihr Tier, es steht ganz vorn in den Listen, Knöpfen, Dialogen und Meldungen. <b>🦉 Die Eule = Stations-Alarme</b> – wacht und weckt pünktlich: Sie sitzt auf deiner Station und erinnert dich an eine feste Fahrt, zur gesetzten Zeit oder schon bei der Annäherung (Distanz/Minuten vor Abfahrt). <b>🕊️ Die Brieftaube = Nach-Hause-Alarme</b> – fliegt dir den Heimweg voraus: Sie kennt dein Ziel und meldet jede passende Verbindung dorthin, sobald sie in Reichweite ist. <b>🐿️ Das Eichhörnchen = Abfahrts-Alarme</b> – sammelt und prüft Abfahrten: Es behält deine regelmäßigen Verbindungen im Blick und meldet Ausfall, Verspätung, anderen Bahn-/Bussteig oder anderen Bahnhof. Alle drei sammeln ihre Meldungen im Nachrichtenfenster ihrer Liste (🦉/🕊️/🐿️ oben rechts).");
+  h += P("<b>Alarm-Knopf und Freigaben je Alarm-Art (v1.6.50):</b> Die drei Alarm-Arten (🦉 Stations-Alarme, 🕊️ Nach-Hause-Alarme, 🐿️ Abfahrts-Alarme) haben je drei FREIGABEN, die für ALLE Alarme der Art gelten: <b>🔔 Läuten</b> (Ton), <b>📳 Vibration</b> und <b>📱 Android-Benachrichtigung</b>. Sie stehen als Knöpfe hinter der Kopfzeile jeder der drei Listen (🦉/🕊️/🐿️ oben rechts) und im Langdruck-Dialog des Alarm-Knopfs der Hauptknopfleiste; ein durchgestrichenes Symbol ist gesperrt, Antippen schaltet um. Beide linken Knöpfe (🔔 und 📳) weg heißen: Die Art ist gesperrt und läutet nicht mehr, löst aber trotzdem aus, das <b>Nachrichtenfenster im Programm zeigt jede Auslösung immer</b>. Der Alarm-Knopf der Hauptknopfleiste zeigt eine Glocke mit den drei Tieren im Dreieck: Der kleine Punkt unter jedem Tier zeigt seinen Status, grün = voller Alarm, orange = gedämpft (nur Vibration oder nur Ton), grau = gesperrt. Kurzes Antippen wechselt <b>den Modus aller drei Arten gleichzeitig</b>: alles an, dann nur Vibration, dann komplett aus, dann wieder alles an; dabei wird nur die Signalisierung zeitweise beschraenkt, die Freigaben der einzelnen Alarme bleiben unveraendert, laufendes Läuten endet entsprechend und alle Alarme bleiben gestellt. Langer Druck öffnet die Freigaben; langes Drücken in Knöpfen und Dialog-Inhalten löst seit v1.6.58 nie mehr den Android-Text-Auswahlmodus aus, überall sonst bleibt Textauswahl möglich (seit v1.6.59 gezielt minimal). Der frühere Ruhe-Zyklus-Knopf ist damit weg, alte Stumm-Schaltungen wurden übernommen.");
+  h += sec("🦉 Wecker");
+  h += P("<b>Distanz-Wecker</b> klingeln, sobald du der Haltestelle bis auf die gewählte Distanz näherst (<b>250 m bis 10 km</b>) – im Hintergrund über Android-Geofencing, deshalb muss Android für die App „Immer zulassen“ (Standort) gesetzt sein. <b>Zeit-Wecker</b> klingeln 2/5/10/20 Minuten vor planmäßiger bzw. voraussichtlicher Abfahrt. Distanz wird <b>nur mit aktiver GPS-Ortung</b> gemessen (◎ oben): Ohne GPS bliebe der Abstand gegen eine stehenbleibende alte Position falsch, deshalb ruht der Wecker dann still (mit Warnhinweis am Eintrag und beim Stellen). Bahnhöfe der DB sind eingeschlossen, ihre Koordinaten kommen aus der Bahnhof-Liste. Der 🦉-Indikator sammelt alle; Wecker leben je Station, Reitermitnahme inklusive.");
+  h += P("<b>Eigenes Nachrichtenfenster je Alarm-Art (v1.6.42):</b> 🦉 Wecker, 🕊️ Finde nach Hause und 🐿️ Eichhörnchen haben je ein kleines eigenes Fenster in der Ecke. Im jeweiligen Alarm-Dialog setzt die Checkbox <b>„Eigenes Nachrichtenfenster“</b>, ob das Fenster der Art offen bleibt (solange mindestens ein Alarm der Art den Haken hat); nimmst du den Haken raus oder klickst das Fenster mit ✕ weg, bleibt es weg – <b>aber nur bis ein Alarm der Art auslöst</b>: Dann erscheint das zugehörige Fenster auf jeden Fall wieder. Im 🐿️-Fenster stehen alle gespeicherten Alarme untereinander mit Linie, Richtung, Tagen und der nächsten Abfahrt; das <b>↻</b> je Zeile prüft genau diesen Alarm sofort live über alle Fahrplan-Kataloge. Das 🦉-Fenster listet die gestellten Wecker mit Bedingung und letzter Meldung, das 🕊️-Fenster die aktiven Funde und überwachten Ziele.");
+  h += P("<b>Android-Benachrichtigungen je Alarm-Art (v1.6.44):</b> Jede der drei Alarm-Arten hat im Android-Benachrichtigungszentrum ihren eigenen Platz (🦉 ein Sammelplatz für alle Wecker, 🕊️ für alle Finde-nach-Hause-Funde, 🐿️ für alle Eichhörnchen-Alarme), den die App laufend aktualisiert, statt für jede Meldung eine neue Nachricht anzulegen. Ob ein Alarm dort mit drin steht, entscheidet in jedem Alarm-Dialog die Checkbox <b>„In Android benachrichtigen“</b> (direkt neben „Eigenes Nachrichtenfenster“): Haken weg blendet <b>nur die Android-Benachrichtigung</b> aus, der Alarm selbst läuft weiter (Läuten, Vibration und In-App-Fenster bleiben unberührt). Hat keine Art mehr einen angehakten Alarm, verschwindet dessen Platz im Benachrichtigungszentrum; läutende Wecker, die Android selbst im Hintergrund ausgelöst hat, bleiben trotzdem drin, solange sie klingeln. Seit v1.6.49 zeigt die 🐿️-Nachricht unter jedem Alarm die Status-Zeile des Nachrichtenfensters (Fährt ✓/✗ · ab Station ✓/✗ · pünktlich ✓/✗ · von Bahn-/Bussteig ✓/✗, dahinter das Prüfalter in Minuten) und den erklärenden Text (letzte Meldung bzw. „alles planmäßig“); der Knopf <b>„Aktualisieren: Linie“</b> darunter prüft genau diesen Alarm sofort live über alle Kataloge (max. 3 Knöpfe, wie die Wecker-Aktionen), und das Antippen der Nachricht öffnet das 🐿️-Nachrichtenfenster in der App, auch wenn du es per ✕ zugemacht hattest: Dort ist jede Zeile klickbar (Titel öffnet Station und Fahrtverlauf, ↻ prüft live, 🧭 plant die Route).");
+  h += P("<b>Abweichungs-Arten des Eichhörnchen-Alarms (v1.6.45):</b> Der 🐿️-Alarm liest außer der Verspätung auch die weiteren DB-/Echtzeit-Informationen der Fahrt: das Streichungs-Kennzeichen (Zug fällt aus), den geplanten gegen den Echtzeit-Steig (Gleisänderung) und die DB-Störungstexte (anderer Start-/Zielbahnhof, Steigänderung). Im 🐿️-Dialog entscheidet die Checkbox-Gruppe <b>„Alarm bei:“</b> unter der Tagesauswahl, welche Arten läuten: <b>Zugausfall</b>, <b>Geänderte Abfahrtszeit</b>, <b>Anderer Bus-/Bahnsteig</b>, <b>Anderer Bahnhof</b>. Überwacht und im 🐿️-Nachrichtenfenster angezeigt wird trotzdem JEDE Abweichung, sobald der Alarm gestellt ist; Haken weg heißt nur: diese Art läutet nicht (die Abweichung steht als ℹ-zeile im Fenster). Die Meldung nennt die Art im Klartext, z. B. „Anderer Bus-/Bahnsteig: Abfahrt jetzt von Steig 11 statt 8“; mehrere Abweichungen gleichzeitig werden gemeinsam gemeldet, die höchste angehakte Art läutet. Gleise/Kanten an Fern-Stationen stehen seit v1.6.45 in den Abfahrtslisten (Echtzeit-Steig gewinnt, eine laufende Gleisänderung ist sofort sichtbar), und Fern-Fahrten haben ihren Einzelfahrt-Verlauf (Klick auf die Zeile öffnet den ganzen Lauf wie bei Zügen in Kiel).");
+  h += P("<b>🐿️-Nachrichtenfenster (v1.6.47):</b> Unter jedem gestellten Alarm steht eine Status-Zeile mit vier Prüffeldern: <b>Fährt</b> ✓/✗, <b>ab &lt;Station&gt;</b> ✓/✗, <b>pünktlich</b> ✓/✗ und <b>von &lt;Bahn-/Bussteig&gt;</b> ✓/✗ – grüner Haken = im letzten Check in Ordnung, rotes Kreuz = Abweichung, „?“ = noch nicht prüfbar. Dahinter zeigt (↻ X min) das Alter der letzten Prüfung; ein Tipp auf ↻ prüft genau diesen Alarm sofort, vor der regelmäßigen Prüfung. Der ausführliche Warntext darunter ist rot. Ein Tipp auf den Alarm-Titel (Linie → Richtung) öffnet die Station und darunter direkt den Fahrtverlauf genau dieser Linie; 🧭 am Ende der Überschrift öffnet den Routen-Dialog mit der Alarm-Station als Start und der Endhaltestelle der Linie als Ziel. Wichtig bei der Klassifikation: Führt die Quelle die Plan-Abfahrt als gestrichen, läuft die Linie aber abweichend weiter (anderer Bahnsteig-Abschnitt oder wenige Minuten versetzt), meldet der Alarm <b>keinen Ausfall</b>, sondern die Bahnsteig- bzw. Zeit-Abweichung – ein Ausfall (rotes ✗ bei „Fährt“) steht nur, wenn die Linie wirklich nicht fährt.");
+  h += P("<b>🐿️-Alarm stellen (v1.6.67):</b> Der 🐿️-Knopf sitzt in der Kopfzeile des Stationsreiters (neben Stern und GPS-Knopf): Das Antippen bietet die Auswahl der dort angezeigten Abfahrten, das Antippen einer Verbindung übernimmt Linie, Richtung und Abfahrtszeit. Der Dialog öffnet sofort, während der Wochenfahrplan im Hintergrund lädt (die 7 Tage je Katalog parallel); fährt die Linie an der Station an einem Wochentag GAR NICHT, bleibt die Tages-Checkbox ausgegraut und gesperrt („keine Abfahrt“), alle anderen Tage funktionieren normal, der Dialog bleibt frei bedienbar. Zwischen den Katalog-Chips und dem Fahrplan steht die Datum-/Uhrzeit-Zeile mit dem „Jetzt“-Knopf, genau wie im Stationsreiter: Standard ist Jetzt aktiv und die Felder sind ausgeblendet; Abwählen zeigt die Felder, voreingestellt auf heute und die laufende Uhrzeit, das Datum wählt und haekt den Wochentag an, die Uhrzeit setzt die Verbindung dieses Tages auf die Abfahrt, die ihr am nächsten liegt; beide Felder leeren oder Jetzt erneut aktivieren stellt wieder auf jetzt um. Ist im Stationsreiter ein Datum-/Uhrzeit-Anker gesetzt, übernimmt der Dialog ihn automatisch: Die Felder erscheinen gefüllt, und nach der Fahrplanladung springt der gewählte Wochentag auf die Abfahrt, die der Anker-Uhrzeit am nächsten liegt.");
+  h += sec("🗂 Reiter: Stationen und Routen nebeneinander");
+  h += P("<b>Beliebig viele Reiter:</b> Jede Stationsuche und jede geplante Route öffnet ihren eigenen Reiter in der Leiste – 🚏 kennzeichnet Stationen, 🧭 Routen. Auf schmalen Handy-Displays bricht die Leiste auf mehrere Zeilen um und scrollt notfalls senkrecht. Die Reihenfolge änderst du per <b>Ziehen</b> (Drag &amp; Drop) oder mit den <b>◀ ▶</b>-Knöpfen im Reiter.");
+  h += P("<b>Umbenennen und Behalten:</b> Langes Drücken (oder Rechtsklick) auf einen Reiter öffnet ein Namensfeld – auch ein leerer Name ist erlaubt, dann greift wieder der Standardname. Die offenen Reiter samt Reihenfolge und aktuellem Stand sind nach einem App-Neustart oder Neuladen wieder da, die MM-Reiter (🚲 Micromobility) samt ihrer übernommenen Routen genau wie Stations- und Route-Reiter; ein Tipp auf ✕ schließt einen Reiter endgültig.");
+  h += sec("🧭 Zweig 2: Routing – wie komme ich dahin?");
+
+  h += P("<b>Route-Planer</b> (🧭-Knopf): Start und Ziel als Station, Adresse (OSM-Suche, abgeglichen gegen NAH.SH, Übernahme ab ≤ 100 m Übereinstimmung), Koordinat oder Favorit; wählbar sind Abfahrts- oder Ankunftszeit, Produktfilter (alle/Bus/Schiene) und der Router (Chips 🌐 Alle, NAH.SH, VBB, delfirouting, 🚆 Bahnhöfe; Router, die die Endpunkte nicht bedienen, sind grau, ein ausdrücklich gewählter Router wechselt nie heimlich). Gestartet wird nur auf Anforderung (▶-Knopf); die Treffer lassen sich ohne neue Suche per ⭐ Beste, ⏱ Ankunft, 🚀 Fahrzeit und 🔁 Umstiege sortieren, ähnliche Varianten derselben Fahrt werden zu einer Karte zusammengefasst, und ⬆️ Frühere ⬆️ über der Ergebnisliste bzw. ⬇️ Spätere ⬇️ darunter blättern in beide Richtungen; ⬆️ Frühere ⬆️ zeigt die nicht mehr Erreichbaren beim Blick in die Vergangenheit automatisch mit, und „Zeige nicht erreichbare“ blendet nur frisch Verpasstes ein (Fahrten, deren Fuß-, Rad- oder Roller-Zubringer nicht mehr reicht, bis zu 3 Stunden hinter jetzt). Kurze und schnellere Direktwege stehen ganz oben, ohne die Liste zu verdrängen. Lange Fuß-, Rad- und Roller-Beine gleicht die App mit späteren Halten derselben Fahrt ab, Umstiege bleiben sicher erreichbar (2 min Fußweg-, 3 min Rad-/Roller-Puffer), die App baut eigene Umstiegsketten, die NAH.SH gar nicht anbietet (Ketten-Karte mit Übergangs-Hinweis), und sie steigt in der ersten Fahrt an dem Halt ein, an dem der Aufbruch am spätesten möglich ist (bester Einstieg, keine Zweitkarte). Jede Planung eröffnet ihren eigenen <b>parallelen Route-Reiter</b> (✎ plant ihn um), der sich per ❄ einfrieren lässt; ein Tipp auf die Titelzeile klappt den ganzen Reiter ein und aus.");   
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+
+
+  
+
+  h += P("<b>GPS-Sortierung mit drei Zuständen:</b> Der <b>◎ GPS-Sortierung</b>-Knopf in den Start-/Ziel-Auswahldialogen (Adresse, Station, Favoriten) sortiert die Treffer des jeweiligen Feldes nach deiner Position. <b>Grau</b> = GPS nicht übernommen, die Liste steht alphabetisch bzw. nach Ähnlichkeit zum Suchbegriff. <b>Grün</b> = die für dieses Feld gespeicherte Position sortiert nach Entfernung und bleibt als interne Koordinate stehen, bis sie erneuert wird. <b>Gelb</b> = du bist seit der Übernahme weiter gewandert, ein Druck übernimmt die neue Position sofort. Ein Druck auf den grünen Knopf beendet immer nur die Übernahme dieses einen Feldes – das GPS selbst läuft weiter. Dasselbe Drei-Zustände-Prinzip gilt für das GPS im Adressfeld und im Haltestellen-Suchfeld oben im Kopf.");
+  h += P("<b>Zubringer-Schalter (v1.6.15)</b> (zwei getrennte Knöpfe, 🚲 Fahrrad und 🛴 Roller): Jeder Schalter läuft aus (Standard) → eigen → leih → aus, das kleine 🅛 am Symbol zeigt den Leih-Zustand, ein durchgestrichenes und gedimmtes Symbol bedeutet: dieser Schalter ist AUS (v1.6.51 sichtbar). Fußwege sind immer erlaubt. Eigenes Fahrrad fährt das wählbare Tempo (15/20/25 km/h), Leihfahrrad 17 km/h, Roller (eigen wie Leih) 18 km/h; der Leih-Zustand rechnet je Strecke 2 Minuten Holen und Abstellen ein (das frühere Ausleihe-Häkchen entfiel dafür) und blendet Verbindungen aus, deren Strecke auch in 7 Gehminuten (ca. 583 m) zu schaffen wäre. Das Leihfahrrad führt den Fußweg zur nächsten Ausleih-Station und den Weg von der zielnächsten Abgabestation mit; an Leihroller-Abschnitten stehen direkte Links zu voi, dott und Bolt (das genaue Roller-Routing folgt, sobald die Zugänge da sind). Ist nur der Roller-Schalter an, übernimmt der Roller die NAH.SH-Fahrrad-Beine; sind beide an, plant die Suche das Fahrrad und rechnet die Abschnitte je Schalter eigenständig um. Im reinen Fuß-Modus (beide aus) werden Verbindungen mit langem Zubringer nicht verworfen, nur weil NAH.SH ihn als Radstrecke ansetzt (Fußwege über rund 1,5 km bietet HAFAS nicht an): Das Rad-Bein wird als Fußweg nachgerechnet (5 km/h, Hinweis am Abschnitt, Start entsprechend früher); Taxi- und Rufbus-Zubringer bleiben auch dort außen vor. Die <b>Spar-Schwelle</b> (0/5/10/15 min, nur sichtbar, wenn ein Schalter an ist) gilt für Fahrrad und Roller: Verbindungen verschwinden, wenn sie auf der Gesamtstrecke weniger als eingestellt sparen. Fuß-, Fahrrad- und Roller-Abschnitte tragen das Karten-Symbol für externes Routing: ein Tipp öffnet genau diese Strecke in Google Maps.");
+  h += P("<b>Fahrabschnitte:</b> Ein Tipp auf das <b>blaue Linien-Schild mit dem Richtungstext daneben</b> klappt die Haltestellen des Abschnitts auf und zu, mit derselben GPS-Fortschrittslogik wie der Hauptverlauf (50 m, „≈HH:MM“, Richtungserkennung) und demselben Sekunden-Countdown hinter dem Delay-Chip („in M:SS“, kursiv in Klammern, wenn die Raum-Zeit-Voraussage abweicht); aufgeklappt schiebt sich die blaue Stationsliste zwischen die Linien-Zeile und die Anastation des Abschnitts. Das ⤢-Symbol blendet den kompletten Lauf ein: Hafas liefert im Suchergebnis nur das befahrene Segment, der Rest kommt per JourneyDetails. Die Liste selbst bleibt unverändert stehen und wird nur nach oben (bis zum Startpunkt des Laufs) und nach unten (bis zum Laufende) erweitert; beim erneuten Antippen wird die Erweiterung wieder weggeklickt (im Fahrverlauf des Stationsreiters gilt dasselbe für die Haltestellen vor deiner Einstiegshaltestelle). Alle ↻-Aktualisierungs-Knöpfe (Stationen, Fahrtverlauf, Route) leiten ihre Abfrage frühestens alle 5 Sekunden weiter – hämmern bringt nichts. Verspätungen stehen als +Xm; Chips färben gelb bis 3 Minuten und rot wenn der Zug/Bus schon weg ist oder früher fährt; Verbindungen, die in einer Neu-Suche nicht mehr angeboten werden, bekommen einen „nicht mehr angeboten“-Hinweis. ⬇️ Spätere ⬇️ blättert in der Liste. Links in der „Gewählten Route“ läuft der Fortschritts-Strahl je Abschnitt mit: Übergänge, die du zu Fuß, mit dem Fahrrad oder dem Roller zurücklegst, bekommen bewusst keinen Kreis, sondern nur einen kleinen Anschluss-Strich nach rechts vom Hauptstrang; Bus- und Bahn-Abschnitte tragen an der Abfahrts-Station einen kurzen blauen Querstrich auf dem Strahl und an der Anastation einen hellroten, und zwischen beiden läuft die Leiste dunkelblau, deren GPS-Fortschritt sich hellblau stationssynchron füllt; der Ziel-Ring am Routenende bleibt Kreis. Ein leuchtender Punkt in Ringgröße wandert kontinuierlich über die Gesamtroute und gleitet unter den Ringen hindurch bis in ihre Mitte, auf Bus- und Bahn-Abschnitten in Hellblau – bei ausgeklappten Fahrverläufen läuft er lückenlos durch die blaue Stationsliste hindurch, stationssynchron: Er passiert jeden Stationskreis der Liste genau dann, wenn die Fahrt den Halt geometrisch passiert, und der hellblaue Fortschritts-Strahl aktiviert die Kreise dabei genau beim Überfahren (ausgefüllt hellblau). Am Umstieg klebt er am laufenden Abschnitt und läuft Fuß-, Fahrrad- und Roller-Übergänge lückenlos durch, statt vom Kreis des einen zum Kreis des nächsten Abschnitts zu springen. Auch er platziert sich rein geometrisch nach Luftlinie über den jeweils nächsten Routen-Abschnitt, unabhängig vom Fortschritts-Zustand und von Fahrplan-Zeiten; weiter als 300 m von der Route entfernt verschwindet er und kehrt ab 240 m Abstand zurück. Die Linie an der linken Seite ist eine einzige durchgehende Linie von oben nach unten: An den Übergängen in einen ausgeklappten blauen Verlauf läuft sie über die ganze Verbindungsstrecke (vom Ende der pinken Leiste bis zum ersten blauen Kreis) als weicher Farbverlauf von pink nach blau und am unteren Verlaufsende ebenso von blau zurück nach pink; die Zeilen-Köpfe der Verläufe rücken dafür rechts neben die Linie. Bei Fuß-, Fahrrad- und Roller-Wegen zählt die pinke Balkenfüllung die tatsächlich zurückgelegten GPS-Meter gegen die echte Weglänge (ein Drittel Weg = ein Drittel Balkenfüllung); der Punkt selbst übersetzt deine Reststrecke relativ auf den Strang-Abschnitt zwischen Weg-Start und Weg-Ziel: Er rückt vor, wenn du der Anastation näher kommst, und wieder zurück, wenn du umkehrst, auch über Umstiege hinweg und auf langen Wegen mit dem Fahrrad oder Roller. Die Auswahl des Abschnitts erlaubt Umwege im Rahmen der Ellipse um den Weg (das 1,6-fache der Weglänge plus 250 m Grund-Spielraum). Die 🔔-Glocke neben dem ↻-Knopf der gewählten Route stellt Wecker für jede Station der Gesamt-Route: Die Auswahlliste umfasst alle Busse und Bahnen der Verbindung gemeinsam, gestellt wird wie im Fahrtverlauf per Distanz oder Zeit vor Abfahrt. Im aufgeklappten Verlauf jedes Bus-/Bahn-Abschnitts der gewählten Route steht dieselbe Folgefahrten-Zeile („auch geplant: … Uhr“, 3-Stunden-Fahrplanfenster, Kurzform bei dichtem Takt) samt Betriebsschluss-Warnung der Linie, direkt über der Kopfzeile „Gep./Aktuell“ – falls du die Verbindung verpasst, siehst du im Verlauf sofort die nächste Chance und ob die Linie eventuell schon Schluss macht.");
+  h += P("<b>🚲? Micromobility-Routing</b> (Leihfahrrad-Routing; Scooter von Dott, Bolt und Voi sollen später folgen): Der 🚲?-Knopf in der Kopfzeile der gewählten Route, an jedem Abschnitt, an der Station des Stationsreiters und im Kopf jedes Fahrtverlaufs öffnet den Leihfahrrad-Dialog; er wählt als Start die Route-Station vor, die der GPS-Position am nächsten liegt, und setzt Anfangs- und Endpunkt des Blocks als Start und Ziel ein. In den Pulldowns <b>Ausgewählte Stationen</b> stehen alle Stationen der Tour in Reihenfolge (mit echtem Start und Ziel der Route), dazu die bekannten Tasten 🔍 Adresse, ⭐ Adresse, 🚏 Station, ⭐ Station und ◎ GPS. Zwischen Start und Ziel legt das <b>Abholrad-Pulldown</b> Punkt 2 fest (die 6 nächsten Räder, erweiterbar, mit Typ, Akkustand, Kurz-ID und Straßenadresse), unter dem Ziel das <b>Rückgabe-Station-Pulldown</b> Punkt 3 (die 6 nächsten Donkey-Stationen ans Ziel). <b>🚴 Gesamte Route abrufen</b> berechnet die drei Teilstrecken (Fuß 5 km/h, E-Bike 22 / Standardrad 17 km/h, je Ausleihe und Rückgabe +2 min) mit FOSSGIS-OSRM; jede Teilstrecke lässt sich extern öffnen. Karten laufen über die uMap-Chips (Räder der Auswahl mit Akku-Farben, Rückgabe-Stationen, 4-Punkte-Route, alle Räder und Stationen; die eigene Position steht als 📍-Marker mit, außer bei der serverseitig geladenen Karte), das 🧭-Menü übergibt Routen an Google Maps, das 📱-Symbol übergibt als geo:-Link ans Handy, wo Android die installierten Karten-Apps zur Wahl stellt. Der 📌-Knopf fixiert die Abholstation. Die Räder stammen von Donkey Republic / SprottenFlotte über donkeyproxy.php; ist der Proxy nicht erreichbar, zeigt der Dialog das ehrlich an. Nach einer fertigen Gesamtroute schaltet <b>✔ Als MM-Route übernehmen</b> frei: Die Route landet immer im eigenen MM-Reiter.");
+  h += P("<b>🚲 MM-Reiter und Leihstationen in der Suche:</b> Die Stationssuche zeigt Donkey-Leihstationen mit 🚲 samt Luftlinie und Zahl der freien Räder; eine 🚲-Zeile antippen öffnet den MM-Reiter der Leihstation. Jeder MM-Reiter hat dieselbe Struktur: oben Name, Stellplätze und Fußweg der Abholstation samt aller dort stehenden Räder in zwei Listen (E-Bikes nach Akkustand, darunter Standardräder nach Namen, jedes Rad mit Vornamen und Kurz-ID, dahinter das 🫏-Symbol als Donkey-App-Link), eine uMap-Karte und den 🚲?-Knopf <b>MM Routing starten</b>; darunter stehen die übernommenen MM-Routen als Unter-Reiter mit grünem Fortschritts-Strahl und Raum-Zeit-Voraussage. Der 🚲 MM-Knopf der Leiste öffnet den Dialog völlig frei, ohne Route oder Station als Vorlage; langer Druck auf die Favoriten-Knöpfe derselben Leiste belegt, erzeugt (bis acht) oder löscht Favoriten-Knöpfe.");
+   
+   
+   
+  
+  
+
+  h += P("<b>🧭 Drei Wege zur Karte</b> (seit v1.4.11, überall gleich): Damit bei den vielen Karten und Routing-Apps die Übersicht bleibt, gibt es ein festes Muster mit genau drei Wegen. <b>1. Ansehen:</b> Chips mit 🗺 uMap öffnen Karten mit beliebig vielen Punkten, die Räder der Auswahl mit Akkustand-Farben (grün ab 80 %, gelb ab 60 %, orange ab 40 %, rot darunter, Donkey-Fahrrad-Symbol), die Rückgabe-Stationen ums Ziel, alle Räder und Stationen oder die 4-Punkte-Route des Micromobility Routings; die eigene GPS-Position steht als 📍-Marker mit auf der Karte (Ausnahme „alle Räder + Stationen“, die uMap serverseitig lädt und deine Position deshalb nicht kennt); uMap kann nichts zurückmelden, deshalb stehen die Kurz-IDs der Räder in Beschriftung und Pulldown zum Abgleichen. <b>2. Navigieren:</b> Der 🧭-Knopf klappt ein Menü auf, das nur die Optionen des jeweiligen Falls zeigt: Google Maps übernimmt die echte Route mit bis zu 4 Punkten, je Bein oder als ganze Leihrad-Route; mehrere Punkte gleichzeitig kann kein herstellerneutraler Standard übergeben, geo: fasst genau einen Punkt, deshalb nennt das Menü die konkrete App. <b>3. Einzelpunkt übergeben:</b> Das Karten-Symbol übergibt einen einzelnen Ort als generellen Web-Link, der 📱-Chip daneben als geo:-Link ans Handy, wo Android die installierten Karten-Apps zur Auswahl stellt. Karten-Symbol und 📱-Chip sitzen überall nebeneinander, an Adressen, Favoriten, Stations- und Route-Panels. Die Positions-Berechtigung für die 📍-Marker fragt die App selbst ab (Browser-Standort), uMap braucht keine eigene Freigabe: Die Koordinaten stecken in der Karten-URL. Beim Öffnen der 4-Punkte-Route nach einer fertigen MM-Route fragt die App die momentane GPS-Position frisch ab und setzt sie als zusätzlichen fünften Punkt; nur die serverseitig geladene Karte „alle Räder + Stationen“ bleibt ohne eigenen Punkt.");
+  h += sec("🔧 Die Schwellen und warum");
+  h += P("<b>50 m</b> gilt als „Stations erreicht“ im Verlauf — eng genug, dass Nachbarhalte nicht fälschlich auslösen, weit genug fürs GSM-Stadt-GPS. <b>75 m</b> (Bus) / <b>250 m</b> (Bahnhof) heißt lockeres „GPS steht an der Haltestelle“, etwa bei der Wecker-Vorauswahl. <b>3 Minuten</b> ist die gemeinsame Kante aus Gelb-Schwelle, Countdown-Fenster und ETA-Projektions-Cap: alles Ernstzunehmende passiert nach dieser Kante zusammen. <b>−3 Minuten</b> nach der Abfahrt bleiben Listen-Zeilen grau durchgestrichen stehen, dann verschwinden sie (Ruhe in der Liste), <b>−3/+5 Minuten</b> Plausibilitätsfenster, <b>300/240 m</b> Ausblend-/Rückkehr-Schwelle der Verlaufs-Leuchtpunkte, <b>120 m</b> Kleberei des Route-Punkts am laufenden Abschnitt gegen Kreis-Sprünge am Umstieg, <b>1,6-fache Weglänge plus 250 m</b> Ellipse um Zubringer-Wege für die Strang-Position des Route-Punkts auf Fuß-, Fahrrad- und Roller-Abschnitten (Abseits-Maß der Auswahl, vorwärts wie rückwärts), <b>+60 Sekunden</b> hinter der letzten Live-Abfahrt erscheinen geplante Doppel. Datenfrische: Listen rechnen alle <b>15 s</b>, Countdown-Spans ticken jede <b>1 s</b>, Refetch alle <b>45 s</b> — oder <b>20 s</b>, wenn ein Countdown steht. <b>25 Minuten</b> Toleranz im Planzeit-Fallback und <b>6 Stunden</b> Zug-Horizont runden das Bild ab.");
+  h += P("<b>📱 App-Kompatibilität – wie alt darf die Android-App sein?</b> Die Seite kennt für jede App-Funktion (Vibration, native Wecker, Läut-Übernahme, Wecker-Benachrichtigungen, System-Hinweise, Geofence-Wecker, App-Menü, Update-Suche, App-Versionsanzeige, Wecker-Knöpfe) die App-Version, in der sie eingeführt wurde, prüft beim Start, ob die installierte App alles mitbringt, und warnt einmalig mit „⚠️ App-Update empfohlen“ inklusive der genauen Version, ab der es die fehlende Funktion gibt. Läuft die Seite im Browser, entfällt die Prüfung. Im Über-Abschnitt unten stehen App- und Service-Version direkt nebeneinander („App v1.2.32 (78) / Service v1.3.2“), Service = die geladene HTML-Seite, mit dem ausdrücklichen Test, ob die App zum geladenen Service passt, samt Mindest- und empfohlener Version. Zwei Knöpfe trennen dort die Update-Arten: „🔃 Service Update suchen“ (der obere grüne Knopf) sucht nach einer neueren Web-Version der Seite; „⬇ App Update suchen“ (der grüne Knopf darunter) erscheint nur, wenn der geladene Service eine neuere App-Datei verlangt, und führt zum cslk.apk-Download. Diese Web-Version benötigt mindestens <b>App v1.1.6 (versionCode 30)</b>, empfohlen <b>v1.2.17 (versionCode 63)</b>, weil erst dort Hintergrund-Geofencing zuverlässig freigegeben ist; an der Brücke zwischen App und Seite hat sich seit v1.2.17 nichts mehr geändert – alles von v1.2.18 bis heute ist reine Web-Technik und läuft unverändert auch auf älteren APKs.");
+  h += P("<b>🐞 Support / Bugreport:</b> Der Knopf im Fuß zwischen „⇅ Export/Import“ und „Impressum“ bereitet eine E-Mail an support@pixcaelium.de über dein installiertes E-Mail-Programm vor (Betreff „Bugreport CitySurfer v…“). Im Dialog davor beschreibst du das Problem in einem Textfeld, bestätigst bewusst, dass App-Daten mitgesendet werden, und wählst per Checkbox aus, was als Text in die E-Mail wandert: Adresssuche, Stationssuche, die geöffneten Route-, Stations- und MM-Reiter samt Unter-Reitern (mit allen Fahrplänen und Zeiten, MM-Reiter mit Abholstation, Abholrad, Rückgabe, Ziel und geplanter Ankunft je übernommener Route), Adress- und Stations-Favoriten oder alles gemeinsam. Von jeder Reiter-Art werden alle zurzeit offenen Reiter vorausgewählt angehakt mitgeschickt, der Haken ist je Reiter einzeln entfernbar. Die E-Mail öffnet sich ungesendet, im E-Mail-Programm bleibt vor dem Absenden jede Zeile ansehbar, kürzbar und löschbar. Öffnet sich in der Android-App keine E-Mail, ist die installierte App zu alt, um mailto:-Links ans E-Mail-Programm weiterzureichen: dann die App über cslk.apk aktualisieren.");
+  h += sec("📜 Versions-Historie: Feature-Liste je Version");
+  h += P("Kompakte Feature-Liste je Version, neueste zuerst (Stand v1.6.79). Was die Funktionen bedeuten, steht in den Abschnitten oben.<br><b>v1.6.79</b>: Routing-Menü je Streckenabschnitt: Hinter jedem Abschnitt der gewählten Route steht statt des einzelnen Leihfahrrad-Knopfs jetzt EIN allgemeiner Routing-Knopf (🧭), der ein Menü aufklappt mit dem externen Routing des Abschnitts in Google Maps bzw. dem Standard-Routenprogramm von Android (Fahrten als ÖPNV-Route, Fußwege gehend, Rad- und Roller-Strecken mit dem Rad), dem Micromobility-Dialog mit dem gewohnten 1:1-Mapping (Start und Ziel des Blocks vorgewählt) und den Leihroller-Apps Voi, Dott und Bolt als Direkt-Links. Reparatur des Micromobility-Dialogs am letzten Routen-Abschnitt: Die Fuß-, Rad- und Roller-Zubringer des delfirouting-Routers tragen keine Koordinaten, der Dialog fiel deshalb beim letzten Eintrag auf die GPS-Position als Start und eine Nachbar-Station als Ziel zurück; die Weg-Beine leiten ihre Start-/Ziel-Koordinaten jetzt aus den Nachbar-Abschnitten bzw. der Suche ab (ganz vorne der Such-Start, ganz hinten das Such-Ziel), damit übernimmt der Dialog auch beim letzten Abschnitt Start und Ziel 1:1. In der Android-App öffnen die Leihroller-Links (Voi, Dott, Bolt) wieder die installierte App: Die Übergabe der intent-Links an Android ist auf die richtige Parse-Methode umgestellt und das Manifest meldet die drei Pakete dem System.<br><b>v1.6.78</b>: Strahl-Feinschliff in beiden Fahrtverlaeufen: In der gewaehlten Route reicht der pinke Zubringer-Strahl jetzt bis genau zum Mitte-Punkt des ersten blauen Stationskreises, und der blaue GPS-Strahl des Bus-Abschnitts beginnt erst an diesem Kreis (zuvor begann die blaue Leiste ein Stueck ueber dem Kreis, die Grenze zwischen pink und blau sass damit unnoetig zu hoch); der Kreis ist genau der GPS-Punkt, den man auf dem Weg zur Bushaltestelle erreicht hat. Beide Prognosestrahlen (Einzelfahrtverlauf und gewaehlte Route) sind jetzt blanke duenne Linien ohne jeden Leucht-Glanz am fortschreitenden Ende, auch die aktivierten Stationskreise tragen keinen Leucht-Ring mehr. Und: Nachdem eine Verbindungssuche gestartet ist (GO im Routen-Dialog oder ▶ am Reiter) springt die Ansicht automatisch zur Ergebnis-Stelle der Verbindungssuche, damit die eintreffenden Treffer beim Aufbau direkt zu sehen sind.<br><b>v1.6.77</b>: Das 🐿️-Nachrichtenfenster des Eichhörnchen-Alarms oeffnet sich NICHT mehr zum Programmstart, auch nicht bei gespeicherten aktiven Alarmen: Es erscheint nur noch, wenn ein Alarm neu ausloest oder die Android-Nachricht es oeffnet, der Stand ist jederzeit ueber das 🐿️-Symbol und die Ausklappliste sichtbar. Alle feld-lokalen GPS-Knöpfe (Adressfeld, Haltestellen-Suchfeld, Kopfzeile des Stationsreiters, Route-Dialog, Start-/Ziel-Auswahl, Micromobility-Dialog, Favoritenlisten) folgen jetzt EINER Semantik: Gruen bedeutet, dass der Knopf die aktuelle Position regelmaessig in sein Feld nachfuehrt (hoechstens alle 10 s, ab 25 m Bewegung, nur bei guter Ortung), sodass eine grüne Position nie alt wird; ein Druck auf den grünen Knopf pausiert das Nachfuehren (gelb), die gespeicherte Position bleibt eingefroren stehen. Verlaesst der Nutzer das Feld, pausiert das Nachfuehren von selbst: eine gefundene Adresse im Adressfeld schaltet den Adress-Knopf auf gelb, das Waehlen einer Station schaltet den Knopf des Haltestellen-Suchfelds auf gelb, und geschlossene Dialoge pausieren ihre Knöpfe genauso. Ein Druck auf den gelben Knopf uebernimmt die frische Position sofort und stellt das regelmaessige Nachfuehren wieder an (gruen).<br><b>v1.6.76</b>: Strahl-Pflege in beiden Fahrtverlaeufen: Der GPS-Prognosestrahl baute sich alle paar Sekunden neu auf, weil die Panels ihr HTML bei jedem Countdown-Tick komplett neu bauen und der frische Strahl bei Hoehe 0 startete und per Sekunden-Transition neu hochwuchs; der zuletzt gemessene Strahl-Stand wird jetzt direkt ins HTML mitgegeben (Einzelfahrtverlauf und Route mit allen Abschnitts-Fuellungen), der Strahl steht also beim Neuaufbau sofort und laeuft danach weich weiter. Der Strahl im Einzelfahrtverlauf laeuft jetzt exakt mittig durch die Stationskreise (ein Pixel nach rechts gerueckt). Der gefuellte Leuchtpunkt am Strahl-Ende ist in BEIDEN Fahrtverlaeufen entfernt (Timo-Wunsch: nur der Strahl), die Stationskreise aktivieren sich weiterhin stationssynchron.<br><b>v1.6.75</b>: Zwei Reparaturen am Stationsreiter: Das Antippen einer Abfahrtszeile oeffnet jetzt UEBERALL auf der Zeile den ganzen Reiter inklusive Einzelfahrtverlauf, auch auf den gelben Countdown-Minuten, den Stegen und der Plattform (bisher oeffnete nur die Liniennummer und der Richtungstext den Verlauf, der Rest der Zeile nur die Stationsansicht). Der blaue GPS-Prognosestrahl mit Leuchtpunkt erscheint jetzt auch im Einzelfahrtverlauf: Strahl und Punkt waren seit ihrer Einführung unsichtbar, weil das Einblenden per leerem Inline-Stil geschah, den die CSS-Grundregel (display: none) einfach wieder ueberdeckte; dieselbe Ursache betraf den wandernden Punkt in der gewaehlten Route und die durchgehende Routen-Linie, alle zeigen sich jetzt wieder (Strahl-Spitze wie im Gesamtfahrtverlauf als Maximum aus GPS-Projektion und Zeit-Fortschritt).<br><b>v1.6.74</b>: Frühere-Blättern direkt an der Liste: ⬆️ Frühere ⬆️ sucht rückwärts die Verbindungen, die sich DIREKT an die früheste vorhandene anschließen (je Klick die nächsten 5, vorne einsortiert), statt wie bisher den ganzen Fahrplan von Tagesbeginn herauf zu holen, wodurch 900 bis 1000 Minuten alte Verbindungen die Liste fluteten; der Suchsprung passt sich automatisch an (nach jedem Klick wird die 5er-Spanne nachgemessen, in Lücken wächst er schrittweise bis 240 Minuten); Spätere-Blättern bleibt unverändert.<br><b>v1.6.73</b>: Bester Einstieg, zweite Regel: Nicht nur ein späterer Aufbruch (mindestens 2 min, Regel aus v1.6.72) wechselt den Einstieg, sondern auch ein mindestens 2 min kürzerer Fußweg, solange der Aufbruch dabei nicht früher rutscht: schneller an der Haltestelle sein ist bei gleicher Fahrt und gleicher Ankunft allein schon besser. Die Karte nennt den Grund ehrlich („3 min kürzerer Fußweg“ bzw. „Aufbruch 5 min später“); Halte, die den Aufbruch nach vorn ziehen würden, werden nie gewählt.<br><b>v1.6.72</b>: Bester Einstieg: Bei Verbindungen mit Start-Zubringer schaut die App sich jetzt den ganzen Lauf der ersten Fahrt an und steigt in derselben Fahrt an dem Halt ein, an dem der Aufbruch am spätesten möglich ist (Abfahrt am Halt minus echtem Fußweg, OSRM-gemessen), auch wenn das bedeutet, dem Bus an einer früheren Haltestelle entgegen- oder ihm vorauslaufen (Beispiel Bericht Suchsdorf Butten 2: NAH.SH plante den Einstieg an Lohmkoppel, obwohl An der Au genauso schnell erreichbar gewesen wäre). Es entsteht keine zweite Karte derselben Linie, die bestehende Karte wechselt in place auf den besten Einstieg, Ankunft und weiterer Verlauf bleiben unverändert, Aufbruch und Dauer verschieben sich ehrlich (ab 2 Minuten Gewinn; Kandidaten bis 1200 m Luftlinie, Echtzeit-Abfahrt vor Planzeit).<br><b>v1.6.71</b>: Ehrliches „Nicht erreichbar“: Die Erreichbarkeit bewertet jetzt den spätesten Aufbruch INKLUSIVE der führenden Fuß-, Rad- und Roller-Wege vor der ersten Fahrt; eine Fahrt, die bald abfährt, aber deren Zubringer zu Fuß nicht mehr zu schaffen ist, gilt deshalb als nicht erreichbar (vorher zählte allein die Abfahrtszeit der ersten Fahrt, solche Verbindungen galten fälschlich als schaffbar). „Zeige nicht erreichbare“ blendet nur frisch Verpasstes ein (bis zu 3 Stunden hinter jetzt, beim Frühere-Blättern bis zum Blätterrand erweitert); uralte zurückgeblätterte Treffer erscheinen nicht mehr als absurde Fern-Verbindungen. ⬆️ Frühere ⬆️ schaltet die nicht mehr Erreichbaren beim Blick in die Vergangenheit automatisch mit an, in die Zukunft blickend bleibt alles wie bisher.<br><b>v1.6.70</b>: Reparatur des Verbindungsklicks: Das Antippen einer Verbindungskarte öffnete den Unter-Reiter mit dem Gesamtfahrtverlauf nicht mehr, die Karte reagierte gar nicht (betroffene Verbindungen: alle). Ursache war eine ungünstige Deklarationsreihenfolge im Rendern des Unter-Reiters: Die Variable für die verspätungsbereinigte Aufbruchszeit wurde in der Kopfzeile benutzt, aber erst weiter unten im selben Block deklariert, das brach das Rendern mit einem Referenzfehler ab; die Berechnung steht jetzt vor der ersten Benutzung. Nebenbei behoben: In den Verbindungskarten der Ergebnisliste stand der Zielname der Linie doppelt hintereinander.<br><b>v1.6.69</b>: Reparatur des Bahnhöfe-Routers bei Adress-Starts: Die Schienen-Verbindungen zwischen den zum Start und Ziel nächstgelegenen NAH.SH-Bahnhöfen starteten scheinbar direkt am Bahnhof, ohne Zubringer vom echten Start weg (Bericht Botanischer Garten: Die Verbindung lief ab Bahnhof Suchsdorf, rund 1,4 km entfernt, ohne Fußweg dorthin, und wirkte als schnellste Option, deren Zug angeblich in wenigen Minuten erreichbar war). Die App stellt jetzt symmetrisch zur Ziel-Anbindung einen echten Start-Zubringer voran (OSRM-Fußweg, sonst Luftlinie ×1,3), verschiebt Aufbruch und Dauer entsprechend und lässt die ehrliche Verbindung in die gemeinsame Sortierung; ist der Start selbst eine Station oder steht er praktisch am Bahnhof, bleibt alles wie bisher.<br><b>v1.6.68</b>: Der Favoritenstern steht in der Kopfzeile des Stationsreiters bei ALLEN Stationen, auch bei Fern-Stationen wie Hamburg Hbf (bis v1.6.67 nahm dort der Live-Dienst-Chip seinen Platz ein, der Stern fehlte deshalb); der Live-Dienst-Chip bleibt bei Fern-Stationen stehen und der Stern sitzt direkt daneben vor dem 🐿️-Knopf, das Antippen nimmt die Fern-Station wie jede Kieler Haltestelle in die Haltestellenfavoriten auf; die Fern-Treffer der Stationssuche tragen jetzt ebenfalls den Stern, und die Favoritenliste zeigt Fern-Favoriten mit Namen, Entfernung und Karten-Icon und öffnet sie als eigenen Reiter.<br><b>v1.6.67</b>: Der 🐿️-Knopf des Eichhörnchen-Alarms sitzt wieder in der KOPFZEILE des Stationsreiters (der Knopf der v1.6.62 bis v1.6.66 im Einzelfahrtverlauf saß, ist dort entfernt): Das Antippen bietet die Auswahl der im Stationsreiter angezeigten Abfahrten (auch die per Datum und Uhrzeit genau ausgewählten), und die gewählte Verbindung übernimmt Linie, Richtung und Abfahrtszeit. Der Datum-/Uhrzeit-Anker des Reiters wandert mit in den Dialog. Die Datum-/Uhrzeit-Zeile des Dialogs nutzt jetzt die Mechanik des Stationsreiters: aktiver „Jetzt“-Knopf, Felder normalerweise ausgeblendet, Abwählen zeigt sie voreingestellt auf heute und die laufende Uhrzeit, das Datum wählt und haekt den Wochentag an, die Uhrzeit setzt die Verbindung dieses Tages auf die nächstliegende Abfahrt, und erneutes Aktivieren von Jetzt (oder beide Felder leeren) stellt wieder auf jetzt um; der Uebernehmen-Knopf der v1.6.64 entfiel, Aenderungen greifen direkt.<br><b>v1.6.66</b>: Reparatur der Echtzeit-Zuordnung im Fahrtverlauf der Kieler Busse: Fährt der eigene Bus an einer Haltestelle ab, liefert die KVG-Tafel dort „sofort“ statt Minuten, und kurz danach verschwindet die eigene Fahrt ganz aus dem Board der Station. Die Soll-Zeit-Abfrage fand die eigene Fahrt dann nicht mehr und ordnete der Station über den Fallback die Planzeit der nächsten Fahrt derselben Linie zu, was eine Fantasie-Anzeige von Minuten „zu früh“ erzeugte (Bericht Linie 61 an der Haltestelle Schneiderkamp: Sprung von +4 auf 18 Minuten zu früh, weil die nächste 61 mit 20:57 zugeordnet wurde, während die Nachbarstationen korrekt +4 blieben). Jetzt behält jede Station ihre einmal ermittelte Soll-Zeit unverändert, solange das Board die eigene Fahrt nicht mehr exakt bestätigt; ein „sofort“-Resteintrag der eigenen Fahrt ohne Sollzeit gilt nicht mehr als Treffer, und der Fallback greift nur noch bei Stationen ohne bekannte Sollzeit. Der ⏱-Laufweiten-Hinweis nennt nicht mehr die entfallenen DB/ÖPNV-Knöpfe.<br><b>v1.6.65</b>: Oben in der Stationssuche stehen statt vier Filter-Knöpfen nur noch zwei: Die Quellen-Knöpfe 🚆 DB und 🚌 ÖPNV sind entfallen (Bahnhof- und Bus-Haltestellen stehen immer in der Trefferliste), übrig bleiben der Verkehrsmittel-Filter 🚏 (Alle/Züge/Busse/Fernbusse) und der MM-Knopf als Einschalter für die Donkey-Leihstationen, standardmäßig aus. Im Stationsreiter sind die Felder für Datum und Uhrzeit normalerweise ausgeblendet: Der aktive „Jetzt“-Knopf gilt, und erst sein Abwählen zeigt die Felder auf heute und die laufende Uhrzeit voreingestellt; erneutes Aktivieren blendet sie wieder aus und gilt das aktualisierte jetzt. Dahinter steht in beiden Fällen der ↻-Knopf, Standard ist immer Jetzt.<br><b>v1.6.64</b>: Das 🐿️-Nachrichtenfenster erscheint nicht mehr generell zum Programmstart, sobald irgendein Alarm gespeichert ist, sondern nur, wenn mindestens ein AKTIVER Alarm existiert (nicht pausiert und mindestens ein Wochentag angehakt). Der 🐿️-Dialog hat wieder eine eigene Datum- und Uhrzeit-Wahl (Zeile zwischen den Katalog-Chips und dem Fahrplan): Das Datum wählt und haekt den Wochentag an, die Uhrzeit setzt die Verbindung dieses Tages auf die Abfahrt, die der gewählten Zeit am nächsten liegt; leer eingestellt bleibt die Zeile ohne Wirkung, Tage ohne Abfahrt bleiben ausgegraut.<br><b>v1.6.63</b>: Reparatur des 🐿️-Knopfes im Einzelfahrtverlauf: Der v1.6.62-Knopf war OHNE FUNKTION, weil sein Klick-Handler im Listener des Stations-Panels saß, der Einzelfahrtverlauf mit dem Knopf aber im Bus-Panel gerendert wird; der Handler liegt jetzt im Bus-Panel-Listener direkt neben der Wecker-Glocke des Fahrtverlaufs, das Antippen öffnet den Dialog mit der angezeigten Abfahrt wie vorgesehen.<br><b>v1.6.62</b>: Der 🐿️-Knopf des Eichhörnchen-Alarms sitzt jetzt NUR im Einzelfahrtverlauf (Knopfzeile des Fahrtverlaufs im Stationsreiter, hinter der Wecker-Glocke), nicht mehr in der Kopfzeile des Stationsreiters: Das Antippen übernimmt die dort angezeigte Abfahrt an der Station direkt (Linie, Richtung, Abfahrtszeit), ganz ohne Verbindungsauswahl im Dialog. Der Wochenfahrplan Mo bis So war teils sehr langsam, weil alle 7 Tage je Quelle hintereinander abgefragt wurden (an starken Haltestellen blätterte jeder Tag das Board stückweise, an der langsamen delfirouting-Quelle addierten sich 7 Einzelzeitnahmen); die 7 Tage einer Quelle laufen jetzt PARALLEL, nur die Katalog-Quellen bleiben hintereinander. Fährt die Linie an der Station an einem Wochentag gar nicht, bleibt der Dialog trotzdem offen und frei bedienbar: Nur die Tages-Checkbox dieses Tages ist ausgegraut und gesperrt („keine Abfahrt“), die anderen Tage funktionieren normal. Gefunden und repariert war dabei ein echter Absturz der Fahrplanladung: Die Uhrzeit-Auswahl lieferte für einen Tag ohne Abfahrt statt eines Index den Wert null, und null ist in JavaScript größer-gleich null, sodass das Laden mit der irreführenden Meldung „Fahrplanabfrage fehlgeschlagen (Netzwerk?)“ abbrach, sobald die Linie an einem Wochentag gar nicht fuhr.<br><b>v1.6.61</b>: Reparatur des Eichhörnchen-Fehlalarms (Beispiel Linie 61 Unikliniken 18:08): Jede Echtzeit-Quelle liefert Echtzeit erst ab einem gemessenen Vorlauf vor der Abfahrt (nah.sh ab rund 90 Minuten, lückenhaft; DELFI-Pool von delfirouting ab rund 100 Minuten), deshalb laufen Ausfall- und Abweichungsprüfungen auf Basis des Fehlens einer Abfahrt je Quelle frühestens ab ihrem Vorlauf, davor steht ein transparenter Hinweis im 🐿️-Fenster; melden die Fahrplan-Kataloge der Quellen verschiedene Fahrten (Katalog-Abweichung, im Beispiel lief der 61er um 18:08 nach Suchsdorf nur bei DELFI, bei nah.sh lief die Richtung später), bestätigt die eine Quelle die Fahrt per Echtzeit und die andere ihr Fehlen, löst das KEINEN Alarm mehr aus, sondern nur eine ℹ-zeile im 🐿️-Fenster mit der Bestätigung der anderen Quelle; die gemessenen Echtzeit-Vorläufe stehen jetzt transparent in den Datenquellen (DELFI- und nah.sh-Absatz) und in den Katalog-Chips des 🐿️-Dialogs. Im 🐿️-Dialog entfiel das dritte Eichhörnchen der Unterzeile (es sammelt und prüft Abfahrten!). Die Android-Nachricht der 🐿️-Alarme trennt die Einträge mit einer Leerzeile und bricht den Text um (scrollbar, jeder Alarm bleibt lesbar).<br><b>v1.6.60</b>: Verkehrsmittel-Filter der Abfahrtslisten: An starken Stationen wie Hamburg Hbf laufen Züge, S-/U-Bahn, Stadtbusse und Fernbusse in einem Board durcheinander; zwei neue Knöpfe (🚏 in der Stationssuche und in der Datum-/Zeit-Zeile des Stationsreiters, auch in Fern-Stations-Reitern) wechseln per Antippen zwischen Alle (Standard), Züge (ICE, IC/EC/RJ, RE, RB), Busse (Stadtbus, Tram, S- und U-Bahn, Schiffe) und Fernbusse (Fernreisezüge, z. B. FLX); die Zuordnung kommt aus der Produkt-Klasse der Quelle (HAFAS-cls, VBB-Produkt), sonst entscheidet der Linienname; der Filter ist rein darstellerisch, Alarm-Prüfungen und gestellte Alarme bleiben unberührt, und er reist im Zustand-Export mit. Befund: NAH.SH kennt getrennte Stationen für Züge (Hamburg Hbf), Stadtbus-Haltestellen und den Fernbus-ZOB (eigene Station Hamburg Hauptbahnhof/ZOB, rund 260 m östlich), aber das Abfahrts-Board einer Station mischt die Produktarten.<br><b>v1.6.59</b>: Die Textauswahl-Sperre von v1.6.58 ist jetzt MINIMAL: Markieren bleibt überall möglich (Seiteninhalte, Listen, Verläufe, Reiter, Nachrichtenfenster), unterbunden ist es nur noch in den Knöpfen und in den Inhalten der App-Dialoge, wo langes Drücken sonst in den Android-Text-Auswahlmodus führt; das Kontextmenü bleibt ebenfalls überall möglich außer in Knöpfen und Dialogen (der Reiter-Rechtsklick zum Umbenennen am Rechner funktioniert wieder wie vorher).<br><b>v1.6.58</b>: Die drei Tiere 🦉/🕊️/🐿️ im Alarm-Knopf der Hauptleiste sitzen weiter außen in der Glocke und sind größer dargestellt, die Symbole sind besser zu erkennen; kurzes Antippen des Alarm-Knopfs wechselt jetzt den Modus ALLER drei Alarm-Arten gleichzeitig (alles an, dann nur Vibration, dann komplett aus, dann wieder alles an), dabei wird nur die Signalisierung zeitweise beschränkt, die Freigaben der einzelnen Alarme bleiben unverändert, gestellte Alarme bleiben gestellt und das Nachrichtenfenster bleibt immer an; langes Drücken von Knöpfen (z. B. den Favoritenknöpfen) löst nie mehr den Android-Text-Auswahlmodus aus (Text-Markierung und Auswahlmenü unterbunden, Eingabefelder bleiben normal bedienbar).<br><b>v1.6.57</b>: Das 🦉-Nachrichtenfenster nennt hinter der Eule direkt „Eulen-Alarm:“ und listet darunter jeden Wecker mit seinem Typ und lebenden Werten: Abstands-Radius mit Reststrecke („Abstand: 250 m (noch 800 m)“) bei laufendem GPS, Zeit-Wecker mit Countdown, unter 3 Minuten mit Sekunden („noch 2:31“); je Eintrag stehen ein Pause-Zeichen (ausgegraut bei aktivem, farbig bei pausiertem Wecker) und ein Lösch-✗ direkt im Fenster. Alle drei Alarm-Arten lassen sich je Eintrag pausieren und wieder aktivieren, in den Ausklapplisten, den Nachrichtenfenstern und den Dialogen; pausierte Alarme läuten nicht, Prüfungen und Ziele bleiben gestellt (Zeit-Wecker werden nativ abgemeldet und beim Aktivieren neu geplant). Die Fenster der Taube und des Eichhörnchens heißen „🕊️ Tauben-Alarm“ und „🐿️ Eichhörnchen-Alarm“, alle Meldungen nennen den Namen direkt hinter dem Tier; Reparatur der Tauben-Meldung (Abbruch durch eine ungesetzte Uhrzeit-Variable). Eichhörnchen-Alarme und die Art-Freigaben reisen im Zustand-Export mit. Hintergrund-Ortung repariert: In der App läuft bei gestellten Distanz-Weckern ein Ortungsdienst mit aktivem GPS, der die Position in die Seite schiebt und die Annäherung (250 m/500 m) auch bei ausgeschaltetem Display erkennt, auch ohne „Bei allen Zeiten“-Freigabe des Standorts.<br><b>v1.6.56</b>: Der Alarm-Knopf der Hauptleiste ist jetzt kompakt wie die anderen Knöpfe: eine Glocke als große Line-Art mit den drei Tieren 🦉/🕊️/🐿️ im Dreieck darin, der Punkt unter jedem Tier zeigt den individuellen Status der Art (grün = voller Alarm, orange = gedämpft, grau = gesperrt); Reparatur eines Fehlalarms: das Prüf-Board starker Stationen (Bus, U-/S-Bahn und Zug gemischt, z. B. Hamburg Hbf) wurde nur für ~27 Minuten abgefragt, sodass die überwachte Abfahrt gar nicht im Ausschnitt lag und fälschlich als Zugausfall gemeldet wurde, die Prüfung blättert das Board jetzt wie der Fahrplan-Dialog stückweise nach (max. 6 Seiten) und meldet fehlende Abfahrten nur noch bei vollständig abgedecktem Board.<br><b>v1.6.55</b>: Die drei Nachrichtenfenster (🦉/🕊️/🐿️) sind jetzt dreifach zu schließen: ✕ oben rechts wie bisher, Antippen neben das Fenster und horizontales Wischen (links oder rechts heraus); die Alarme bleiben in jedem Fall gestellt, das Fenster kommt beim nächsten Auslösen sicher zurück.<br><b>v1.6.54</b>: Eichhörnchen-Fehlalarm repariert: Ausfall- und Abweichungs-Meldungen auf Basis des Fehlens einer Abfahrt gibt es nur noch, wenn das Board rund um das Vorkommen Echtzeitdaten liefert UND der Reisetag heute ist; für kommende Tage steht im Fenster ein Hinweis (noch ohne Echtzeitdaten, Ausfall-Alarm frühestens am Reisetag) bzw. die Verbindung als Fahrplan-Eintrag, aber kein Alarm; alle Meldungen nennen die Verbindung präzise: am selben Tag „Verbindung um 07:38 Uhr fällt aus …“, an künftigen Tagen „Nächste Verbindung am Montag, 30.11., um 07:38 Uhr …“; die Alarm-Zeilen der drei Listen in der App brechen jetzt um statt mit „…“ abzukürzen, die Android-Nachricht zeigt den ganzen Text umgebrochen (BigText statt zeilenweise gekürzter Inbox-Stil).<br><b>v1.6.53</b>: Über-diese-App-Neuordnung: „Datenquellen im Detail“ und „Karten-Links“ stehen jetzt im Credits-Abschnitt (umbenannt von „Credits & Dank“), die Danke-Zeilen sind je Quelle in die Spezifikationen integriert (Reihenfolge der Datenquellen: DELFI, nah.sh, gtfs.de, OSM/Photon/Nominatim, OSRM, VBB, VVS, MVV, DVB, Donkey, KVG, Karten-Links, OSM-Grundlage); „Bekannt, aber (noch) nicht integriert“ bleibt bei Über diese App und nennt jetzt zuerst die Verkehrsverbünde, wichtiger noch die fehlenden Micromobilitäts-Anbieter Voi, Dott und Bolt bzw. Städte als gebündelte Anbieter, hoffentlich bald mit neuer Gesetzeslage durch die Referate Digitale Mobilität.<br><b>v1.6.52</b>: Die drei Alarm-Arten haben Tiere: 🦉 Eule = Stations-Alarme (wacht und weckt pünktlich), 🕊️ Brieftaube = Nach-Hause-Alarme (fliegt dir den Heimweg voraus), 🐿️ Eichhörnchen = Abfahrts-Alarme (sammelt und prüft Abfahrten); die Tiere stehen ganz vorn in den Listen, Kopfzeilen, dem dreigeteilten Alarm-Knopf, den Freigabe-Dialogen, den Alarm-Dialogen und allen Alarmmeldungen, die Hilfe stellt die drei in einem eigenen Absatz vor.<br><b>v1.6.51</b>: Listen-Blättern überall getrennt: ⬆️ Frühere ⬆️ steht ÜBER der Liste, ⬇️ Spätere ⬇️ DARUNTER (Ergebnisliste der Verbindungssuche und Abfahrtsliste des Stationsreiters, überall, wo die Liste in beide Richtungen wächst); die Fahrrad-/Roller-Schalter (🚲/🛴) zeigen ihren AUS-Zustand jetzt sichtbar als durchgestrichenes, gedimmtes Symbol.<br><b>v1.6.50</b>: Harmonisierte Kopfzeilen der drei Alarm-Listen („Stations-Alarme:“ / „Nach-Hause-Alarme:“ / „Abfahrts-Alarme:“) mit je drei Freigabe-Knöpfen 🔔 📳 📱 (Läuten, Vibration, Android-Benachrichtigung) für die ganze Art; der Alarm-Knopf der Hauptknopfleiste ist jetzt dreigeteilt (grün = voller Alarm, orange = gedämpft, grau = gesperrt), kurzer Druck beendet nur das laufende Läuten des ausgelösten Alarms, langer Druck öffnet den Freigabe-Dialog je Art; das Nachrichtenfenster im Programm bleibt von allen Freigaben unberührt und zeigt jede Auslösung immer; native Wecker, Geofence-Zäune und die 🕊️-Signale tragen die Freigaben mit (auch im Hintergrund); der Ziel-Hinweis der 🕊️-Liste ist ausgeschrieben und bricht um.<br><b>v1.6.49</b>: Eichhörnchen in Android komplett: Die 🐿️-Android-Nachricht zeigt je Alarm die Status-Zeile des Nachrichtenfensters (Fährt ✓/✗ · ab Station ✓/✗ · pünktlich ✓/✗ · von Bahn-/Bussteig ✓/✗, dahinter das Prüfalter in Minuten) und den erklärenden Text (letzte Meldung bzw. „alles planmäßig“); ein „Aktualisieren“-Knopf je Alarm prüft genau diesen sofort live (max. 3, wie die Wecker-Aktionen); das Antippen der Nachricht öffnet das 🐿️-Nachrichtenfenster in der App, auch wenn es per ✕ zugemacht war; im Fenster steht je Alarm jetzt immer eine erklärende Zeile (Meldung oder „alles planmäßig“, nach der ersten Prüfung).<br><b>v1.6.48</b>: Eichhörnchen wie die Alarmglocke: Ein 🐿️-Knopf je Station in der Kopfzeile des Stationsreiters statt einem Knopf an jeder Abfahrtszeile; der Dialog bietet direkt die Auswahl der dort gelisteten Verbindungen, zeitlich geordnet mit ihrer Abfahrtszeit, und das Antippen übernimmt Linie, Richtung und Abfahrtszeit der gewählten Verbindung.<br><b>v1.6.47</b>: Eichhörnchen-Fenster: Status-Zeile je Alarm (Fährt ✓/✗ · ab Station ✓/✗ · pünktlich ✓/✗ · von Bahn-/Bussteig ✓/✗, dahinter ↻ mit Prüfalter in Minuten für eine sofortige Prüfung genau dieses Alarms), Warntext rot; Titel des Alarms öffnet die Station mit direkt geöffnetem Fahrtverlauf dieser Linie; 🧭 am Ende der Überschrift öffnet den Routen-Dialog mit der Station als Start und der Endhaltestelle als Ziel; Eichhörnchen-Klassifikation repariert: ein gestrichener Plan-Eintrag mit daneben laufender Abfahrt (Bahnsteig-Abschnitts-Wechsel, Beispiel RE7 Hamburg Hbf Gleis 6D-F) ist keine Ausfall-Meldung mehr, sondern Bahnsteig-/Zeit-Abweichung.<br><b>v1.6.46</b>: Eichhörnchen-Dialog: Die Checkbox-Gruppe heißt jetzt „Alarm bei:“ und steuert NUR das Läuten (Zugausfall, Geänderte Abfahrtszeit, Anderer Bus-/Bahnsteig, Anderer Bahnhof); überwacht und im 🐿️-Nachrichtenfenster angezeigt wird trotzdem jede Abweichung, sobald der Alarm gestellt ist: nicht angehakte Abweichungen stehen als ℹ-zeile im Fenster, mehrere Abweichungen gleichzeitig werden gemeinsam gemeldet, die höchste angehakte Art läutet.<br><b>v1.6.45</b>: Eichhörnchen-Alarm unterscheidet jetzt die ART der Abweichung (DB-Daten: Echtzeit-Streichungs-Kennzeichen, geplanter vs. Echtzeit-Steig, DB-Störungstexte): Zugausfall, anderer Bahnhof, anderer Bus-/Bahnsteig, geänderte Abfahrtszeit; im 🐿️-Dialog entscheidet unter der Tagesauswahl die neue Checkbox-Gruppe „Melden bei“, welche Arten überhaupt läuten (Haken weg unterdrückt nur diese Meldung, Prüfung und Alarm laufen weiter; Beispiel RE7: nur Gleisänderung, ohne Zeitänderung löst jetzt „Anderer Bus-/Bahnsteig“ aus statt einer pauschalen Verspätungsmeldung); Fern-Stationen zeigen jetzt ihre Gleise/Kanten (HAFAS-Lieferung war bisher nicht normalisiert, Hamburg Hbf zeigte gar keinen Steig; Echtzeit-Steig gewinnt, Gleisänderungen sofort sichtbar); Fern-Stationen bekamen den Einzelfahrt-Verlauf (Fahrtverlauf über nah.sh-JourneyDetails, previously landeten Fern-Fahrten im KVG-Zweig ohne Verlauf, Beispiel RE7 ab Hamburg Hbf).<br><b>v1.6.44</b>: Alle drei Alarm-Arten (🦉, 🕊️, 🐿️) melden sich doppelt: im In-App-Popup UND im Android-Benachrichtigungszentrum, wo jede Art ihren eigenen Platz behält und ihre Updates selbst hineinschreibt (🦉 ein Sammelplatz für alle Wecker, 🕊️ für alle Finde-nach-Hause-Funde, 🐿️ für alle Eichhörnchen-Alarme); je Alarm entscheidet die neue Checkbox „In Android benachrichtigen“ (in allen Alarm-Dialogen, neben „Eigenes Nachrichtenfenster“), ob dessen Meldungen in Android stehen – Haken weg blendet nur die Android-Benachrichtigung aus, der Alarm selbst läuft weiter (Läuten, Vibration und In-App-Fenster bleiben); ohne mindestens einen angehakten Alarm einer Art verschwindet deren Platz im Benachrichtigungszentrum.<br><b>v1.6.43</b>: Eichhörnchen-Dialog: Die mitgegebene Verbindungszeit (z. B. die im Stationsreiter gewählte Abfahrtszeit, Beispiel 07:30 Uhr um 0:05 Uhr) ist jetzt die Referenz für ALLE Wochentage, je Tag startet die Auswahl auf der Uhrzeit, die dieser Zeit am nächsten liegt (Gleichstand gewinnt die spätere, z. B. wenn der Zug am Wochenende anders fährt); das ⚠ „Uhrzeit am Vortag“ entfiel, per Definition liegt jede wählbare Uhrzeit immer am angewählten Tag; ◀/▶ bleiben am selben Wochentag und laufen im Kreis (nach der letzten Uhrzeit weiter mit der ersten ab 0 Uhr aufsteigend, vor der ersten weiter mit der letzten absteigend); der Tagesfahrplan wird an starken Haltestellen Stück für Stück nachgeladen (Board liefert max. 120 Abfahrten je Anfrage), bis der ganze Tag in der Auswahl steht.<br><b>v1.6.42</b>: Routing-Ziel wird jetzt immer erreicht: Endet eine Verbindung nach dem letzten Fahrbein neben dem echten Ziel (Bahnhöfe-Router, Beispiel UKSH: Endstation war der Busstop Hbf/Kaistraße, 2,4 km vor dem Ziel), baut die App die Ziel-Anbindung selbst an (Fußweg, eigenes Fahrrad oder im Leih-Modus eine Donkey-Kette: Fußweg zur nächsten Ausleih-Station mit freiem Rad, Radfahrt zur zielnächsten Rückgabe-Station, Fußweg ans Ziel, mit Minuten und verschobener Ankunft); NAH.SH-Fahrrad-Beine zur Adresse sind für Donkey-Räder Fantasie und werden im Leih-Modus durch echte Stationen ersetzt; Reparatur: delfirouting 0.2.17 kennt die Abfahrtszeit als „time=“ (die App sendete noch „dep=“, der Router fiel damit in jeder Suche aus); alle drei Alarm-Arten (🦉, 🕊️, 🐿️) haben je ein eigenes Nachrichtenfenster und je Alarm eine Checkbox „Eigenes Nachrichtenfenster“ (Haken weg = Fenster weg bis zum nächsten Auslösen, dann steht es wieder sicher da); im 🐿️-Fenster prüft ↻ je Alarm die Verbindung sofort live über alle Kataloge.<br><b>v1.6.41</b>: Reparatur: packDfrEntries baute die delfirouting-URL ohne „?“ (delfirouting.phpdep=… statt ?dep=…), damit scheiterte JEDE delfirouting-Abfrage der Eichhörnchen-Kataloge und der Stationsreiter-Fallbacks seit v1.6.40 still mit „Antwort nicht lesbar“; ein Zeichen Fix, alle Katalog-Fallbacks funktionieren jetzt (Live-Test Hamburg Hbf: +10 min 22 Abfahrten, Folgetag 07:30 40 Abfahrten bei gestörtem nah.sh).<br><b>v1.6.40</b>: Stationsreiter: Fahrplan-Katalog-Chips (🌐 Alle / nah.sh / delfirouting) in der Datum-/Zeit-Zeile; Fern-Stationen nutzten die Auswahl bisher gar nicht (toter Pfad), der delfirouting-Fallback greift jetzt auch, wenn nah.sh nur Jetzt-Abfahrten lieferte; Eichhörnchen-Prüfung fragt alle Kataloge parallel ab und feuert bei Abweichung sofort (Widerspruch der anderen Quelle steht in der Meldung).<br><b>v1.6.39</b>: Ausmisten: Hilfe gestrafft und in thematische Bedienungs-Absätze plus diese Feature-Liste gegliedert; Titel „CitySurfers LIVE“ ohne Zusatz „Kiel“, Android-Release-Titel angepasst.<br><b>v1.6.38</b>: Fahrplan-Kataloge des Eichhörnchen-Alarms (Chips 🌐 Alle / nah.sh / delfirouting im 🐿️-Dialog, Echtzeitprüfung als Kette mit Fallback); Datum-/Zeit-Auswahl der Stationsreiter fällt bei Störung ebenfalls auf delfirouting zurück.<br><b>v1.6.37</b>: Datum- und Zeit-Auswahl der Abfahrten in eigener Zeile im Stationsreiter (Datum, Zeit, „Jetzt“, ↻), je Haltestelle.<br><b>v1.6.36</b>: Zeit-Auswahl der Abfahrten im Stationsreiter (Uhrzeit-Anker, Folgetag-Regel ab 6 h).<br><b>v1.6.35</b>: Eichhörnchen-Fahrplan für Fern-Stationen und Züge (gespeicherte Haltestellen-Kennung statt Namenssuche); Nachrichtenfenster öffnet nur noch beim Auslösen; drei eigene Android-Nachrichten (🦉, 🕊️, 🐿️).<br><b>v1.6.34</b>: Fern-Stationen im 30-km-Radius um eine entfernte Adresse automatisch nachladen und in die Suche mischen.<br><b>v1.6.33</b>: Eichhörnchen 🐿️ als drittes Symbol in der Statusleiste (Liste aller Alarme, ✎, ✗); Fix: Fern-Stationen-Tafeln ließen die App nicht mehr einfrieren (Folgefahrten-Retry-Schleife, 60-s-Cooldown).<br><b>v1.6.32</b>: Symbolwechsel vom Paket 📦 zum Eichhörnchen 🐿️ (Eichhörnchen-Alarm), Funktion unverändert.<br><b>v1.6.31</b>: Eichhörnchen-Alarm für regelmäßige Verbindungen: 🐿️-Knopf an jeder Abfahrtszeile, je Wochentag eine Abfahrt (◀/▶), Checkboxen, Überwachungsfenster, unbeschränkte Gültigkeit, eigenes Nachrichtenfenster.<br><b>v1.6.30</b>: Reiter unabhängig von Auswahlen: Suchfeld und Felder beeinflussen keine offenen Reiter mehr, Unter-Reiter schließen nur über ihr eigenes ✕.<br><b>v1.6.29</b>: Lange Namen umbrechen statt abschneiden; eigene Start- und Ziel-Zeile im Gesamtrouten-Verlauf.<br><b>v1.6.28</b>: Raum-Zeit-Prognose wechselt überall im Sekundenwechsel mit Live; live korrigierte Ziel-Ankunft; Anschluss-Alternativen bei gefährdetem Anschluss.<br><b>v1.6.27</b>: Verspätung der ersten Fahrt schiebt den Aufbruch nach hinten (⚠-Chip, Countdown und Warnkasten bewerten verspätungsbereinigt).<br><b>v1.6.26</b>: Prognose-Strahl im Einzellinien-Verlauf schreitet immer mit der Uhr fort, GPS schiebt die Spitze nur nach vorn.<br><b>v1.6.25</b>: Strecken bis 7 Gehminuten wieder als Fußweg (Ausnahmen am Umstieg und Start aus Zeitdruck; Ziel-Zubringer immer Fußweg).<br><b>v1.6.24</b>: Externes Routing je Weg-Abschnitt (Karten-Symbol im Verlauf), Pfeil statt Richtungs-Wort, keine Umwege vom Ziel weg.<br><b>v1.6.23</b>: Verlaufs-Strahl auch im Stations-Reiter, Reiter überleben den Neustart, jede Station als eigener Reiter.<br><b>v1.6.22</b>: Router Alle fragt alle passenden Router parallel ab (Dubletten raus, gemeinsame Sortierung); kurze Verpasst-Hinweise.<br><b>v1.6.21</b>: 5 bis 6 Routen durch automatisches Weitersuchen; ◀ Frühere / ＋ Weitere an der Liste; Kontrollen lösen keine Suche mehr aus (▶).<br><b>v1.6.20</b>: JETZT-Modus (Zeit läuft mit), nicht erreichbare Verbindungen ein- und ausblendbar.<br><b>v1.6.19</b>: Fahrrad- und Roller-Beine auf allen Routern selbst gerechnet; Scooter-Links öffnen per intent direkt die Anbieter-App.<br><b>v1.6.18</b>: Vielfältige Verbindungssuche (mindestens 10 Treffer, 3 verschiedene Einstiege, Suche von bis zu drei nächsten Haltestellen), Sortier-Block.<br><b>v1.6.17</b>: Strahl-Spitze zeigt exakt die GPS-Projektion (Zeit nur bei unsicherer Geometrie); Regenschirm-Reparatur.<br><b>v1.6.16</b>: GPS-ehrlicher Aufbruch-Hinweis („Schon aufgebrochen“), Strahl im Fahrtverlauf, VBB-Wunschzeit via departure.<br><b>v1.6.15</b>: delfirouting-Aufbruch- und Ankunftszeiten selbst gerechnet, echte Bahnhöfe per Umkreissuche, zwei getrennte Zubringer-Schalter.<br><b>v1.6.14</b>: Zusatz-Verbindungen ab der Haltestelle neben dir (bis 300 m, zweite Suchrunde).<br><b>v1.6.13</b>: Leih-Modus-Direktweg mit Ausleih- und Rückgabestation; schnellerer Direktweg verdrängt die Liste nicht mehr.<br><b>v1.6.12</b>: On-Demand-Suche (▶ statt Auto), alle Kontrollen oben im Route-Reiter, Direktweg-Karte, ☂ Regenschirm.<br><b>v1.6.11</b>: Raum-Zeit-Strahl in beiden Verläufen, automatische Aktualisierung (15 s sichtbar, 60 s Hintergrund), M:SS-Countdowns.<br><b>v1.6.10</b>: delfirouting plant die Zubringer im Modus der Verbindungssuche.<br><b>v1.6.9</b>: MM-Dialog und MM-Fahrtverlauf im Verlaufs-Design.<br><b>v1.6.8</b>: Punkt 2 und Punkt 3 des MM-Routings als Suchlisten.<br><b>v1.6.7</b>: GPS-Vorhersage an der Einstiegsstation aus; Fortschrittsstrahl läuft immer kontinuierlich mit.<br><b>v1.6.6</b>: Strahl ohne Lücken, Quer-Striche mittig.<br><b>v1.6.5</b>: Gesamtfahrtverlauf im Zeilen-Layout der Einzelfahrten (Gep., Aktuell, Abweichung, Countdown).<br><b>v1.6.4</b>: Echte Aufbruchzeit, Countdown-Chips, Gep./Aktuell auch zugeklappt, Verpasstes ausgeblendet.<br><b>v1.6.3</b>: delfirouting-Fahrten mit Linie und Richtung, ⤢-Knopf für den ganzen Lauf, Umstiegs-Fußwege.<br><b>v1.6.1</b>: Sortier-Knöpfe ⭐ / ⏱ / 🚀 / 🔁 sortieren sofort ohne neue Suche.<br><b>v1.6.0</b>: Router-Wahl im Routing-Dialog (Chips, Auto-Kette mit delfirouting, Klartext statt stiller Ersatzsuche).<br><b>v1.5.5</b>: Regionale Router der Verbindungssuche (VBB für Berlin/Brandenburg, H9220-Heilung über Bahnhöfe, angenäherte Ankunftssuche).<br><b>v1.5.3</b>: delfiproxy.php (serverseitiger DELFI-Pool im nah.sh-Gebiet) und Fehler-Markierung der Datenquellen-LEDs.<br><b>v1.5.2</b>: Verspätungs-Overlay gtfs.de bundesweit für Fern-Stationen.<br><b>v1.5.1</b>: MVV München als Regiondienst.<br><b>v1.5.0</b>: Bundesweite Fern-Stationen ab 3 Buchstaben, Datenquellen-LEDs, Kurzzeichen der Regiondienste.<br><b>v1.4.18</b>: Quellen-Filter und zweizeilige Trefferzeilen.<br><b>v1.4.17</b>: Fixierter Punkt 2 und Rad-Überblick im Routing-Dialog.<br><b>v1.4.16</b>: Donkey-App-Link (🫏), Rad-Namen, Knopf-Breite.<br><b>v1.4.15</b>: Farbige Reiter und Knopf-Umbruch.<br><b>v1.4.14</b>: MM-Reiter und Leihstationen in der Stationssuche; 🚲 MM als fester fünfter Knopf.<br><b>v1.4.12</b>: Leihfahrrad-Routing heißt Micromobility-Routing; GPS-Knöpfe mit voller Feld-Mechanik.<br><b>v1.4.11</b>: Drei Wege zur Karte (uMap-Chips, 🧭-Menü, geo:-Übergabe) und Akku-Farben auf den Karten.");
+  h += '<div class="rowinfo dim">' + escapeHtml((document.querySelector(".verline") || {}).textContent || "CitySurfers LIVE") + "</div>";
   return h;
 }
-// Uebernahme: fertiges Dialog-Ergebnis (bkLast) in das MM-Objekt ueberfuehren
-function mmRouteFromBkLast(L) {   // v1.4.14: ohne OEPNV-Sprung-Kontext, dafuer mit Abhol-Station (stId) fuer den MM-Reiter
-  if (!L) return null;
-  const now = Date.now();
-  const tot = L.tot || ((L.w1 || 0) + (L.rb || 0) + (L.w2 || 0) + DONKEY_HANDLE_MIN);
-  const mm = {
-    t0ms: now, w1: L.w1 || 0, rb: L.rb || 0, w2: L.w2 || 0, tot: tot,
-    from: L.from, bike: L.bike, drop: L.drop, dest: L.dest, legs: L.legs,
-    handle: DONKEY_HANDLE_MIN, planArrMs: now + tot * 60000,
-    stId: (L.bike && L.bike.st != null) ? L.bike.st : null,
-    umapCenter: L.center || { lat: (L.bike.lat + L.drop.lat) / 2, lon: (L.bike.lon + L.drop.lon) / 2 }
-  };
-  return mm;
-}
-// Farbige Fuellungen + wandernder Punkt im MM-Reiter (gleiche Taktung wie die
-// pinke Route): Ring-Mitten der Zeilen als Anker, w = zurueckgelegte Meter.
-function mmUpdateProgress(mm, wrapEl) {   // v1.4.14: das mm-Objekt direkt
-  const dot = wrapEl.querySelector(".rtdot");
-  wrapEl.querySelectorAll(".rfill[data-rsi]").forEach(el => { el.style.height = "0%"; });
-  if (!mm || !dot) return;
-  if (!(gpsState === "on" && myPos)) { dot.style.display = "none"; return; }
-  const pr = mmProject(mm, myPos);
-  if (!pr) { dot.style.display = "none"; return; }
-  const dms = pr.dms, w = pr.w;
-  const fr = [
-    Math.max(0, Math.min(1, w / Math.max(1, dms[0]))),
-    Math.max(0, Math.min(1, (w - dms[0]) / Math.max(1, dms[1]))),
-    Math.max(0, Math.min(1, (w - dms[0] - dms[1]) / Math.max(1, dms[2])))
-  ];
-  wrapEl.querySelectorAll(".rfill[data-rsi]").forEach(el => {
-    const f = fr[Number(el.dataset.rsi)];
-    el.style.height = ((f == null ? 0 : f) * 100) + "%";
-  });
-  const rowEl = i => wrapEl.querySelector('.routesec[data-rsi="' + i + '"]');
-  const r0 = rowEl(0), r1 = rowEl(1), r3 = rowEl(3), r4 = rowEl(4);
-  if (!(r0 && r1 && r3 && r4)) { dot.style.display = "none"; return; }
-  const a = r0.offsetTop + 10, b = r1.offsetTop + 10, c = r3.offsetTop + 10, e = r4.offsetTop + r4.offsetHeight - 10;
-  let y;
-  if (w <= dms[0]) y = a + (w / Math.max(1, dms[0])) * (b - a);
-  else if (w <= dms[0] + dms[1]) y = b + ((w - dms[0]) / Math.max(1, dms[1])) * (c - b);
-  else y = c + ((w - dms[0] - dms[1]) / Math.max(1, dms[2])) * (e - c);
-  dot.style.display = "block";   // v1.6.75: "block" statt "" (CSS-Grundregel display:none wuerde sonst greifen)
-  dot.style.top = (y - 5) + "px";
-}
-// 500-ms-Takt des aktiven MM-Reiters: Aktuell-Uhrzeit, Verspaetung und der
-// gruene Fortschritts-Strahl (Fuellung + GPS-Punkt) ohne Neu-Rendern auffrischen
-function mmTick() {
-  if (!(mmTabActive && mmActiveTab >= 0 && mmTabs[mmActiveTab])) return;
-  const mt = mmTabs[mmActiveTab];
-  const mm = (mt.routes && mt.active != null) ? mt.routes[mt.active] : null;
-  if (!mm) return;
-  const rail = mmPanel.querySelector(".rtrail.mmrail");
-  if (rail) { paintRouteSpine(rail, MMSpineCol); mmUpdateProgress(mm, rail); }
-  const wrapEl = document.getElementById("mmaktwrap");
-  if (!wrapEl) return;
-  const pred = mmPredArr(mm);
-  const actC = pred ? mmClockOfMs(pred.arrMs) : mmClockOfMs(mm.planArrMs);
-  if (wrapEl.textContent !== actC) {
-    wrapEl.textContent = actC;
-    wrapEl.className = pred ? "szt" : "dim";
-    const de = document.getElementById("mmdelayspan");
-    if (de) de.outerHTML = mmDelaySpanHTML(pred ? Math.round((pred.arrMs - mm.planArrMs) / 60000) : null, !!pred);
-  }
-  // v1.6.9: Die Zeilen des MM-Fahrtverlaufs (Gep./Aktuell, Abweichung,
-  // Sekunden-Countdown) im selben Takt auffrischen, ohne neu zu rendern:
-  // Aktuell-Uhr kursiv nachführen, Chips und Countdown-Ziele neu setzen (der
-  // 1-s-Ticker pflegt die M:SS-Anzeige zwischen den Ticks).
-  const rows = mmPanel.querySelectorAll("[data-mmsrow]");
-  if (!rows.length) return;
-  const pp = mmPredPoints(mm), nowMs = Date.now();
-  const pOf = k => (pp ? (k === 1 ? pp.bike : k === 2 ? pp.ride : k === 3 ? pp.drop : k === 4 ? pp.dest : null) : null);
-  rows.forEach(row => {
-    const k = Number(row.dataset.mmsrow), planMs = Number(row.dataset.mmplan);
-    if (!(planMs > 0)) return;
-    let predMs = pOf(k);
-    if (predMs != null && predMs <= nowMs - 60000) predMs = null;   // vergangene Punkte gelten als ohne Voraussage
-    const ak = row.querySelector("[data-mmakt]");
-    if (ak) {
-      const t = predMs != null ? "≈" + mmClockOfMs(predMs) : mmClockOfMs(planMs);
-      if (ak.textContent !== t) { ak.textContent = t; ak.className = "takt " + (predMs != null ? "szt" : "dim"); }
-    }
-    const wx = row.querySelector("[data-mmx]");
-    if (wx) {
-      const inner = mmRowXtraHTML(planMs, predMs);
-      if (wx.innerHTML !== inner) wx.innerHTML = inner;
-    }
-  });
-}
-
-// ---------- v1.4.14: MM-Reiter (Micromobility) ----------
-// Eigener Reiter-Typ ("m") neben den Stations- und Route-Reitern; Panel-Element
-// und Zustand (mmTabs/mmTabActive/mmActiveTab) sind seit v1.5.6 oben bei den
-// Reiter-Grundlagen deklariert, und die MM-Reiter werden in kvg-view mitge-
-// speichert: Sie ueberdauern damit Neustart und Neuladen wie jeder andere
-// Reiter. Jeder MM-Reiter
-// hat IMMER dieselbe Struktur: oben das Feld ueber die Abholstation (Name,
-// Stellplaetze, ALLE dort stehenden Leihräder in zwei Listen mit Vorname und
-// je einem inline 🫏-Donkey-App-Link hinter dem Rad, uMap-Knopf) samt
-// 🚲?-Routing-Knopf, darunter die uebernommenen MM-Routen als
-// Unter-Reiter (analog die Fahrten im Stationsreiter). Die MM-Route steht
-// deshalb nie mehr direkt neben einer OEPNV-Verbindung im Route-Reiter.
-function mmStationById(id) {
-  const d = donkeyCache && donkeyCache.d;
-  return (id != null && d && Array.isArray(d.s)) ? d.s.find(s => s && s.id === id) : null;
-}
-function mmDefaultStart() {   // Punkt-1-Regel: GPS-Position des Stationssuchfelds, sonst Eintrag des Adressfelds, sonst Live-GPS
-  const p = listPos();
-  if (p && p.lat != null) return { name: p.label || "📍 GPS-Position (Stationssuche)", lat: p.lat, lon: p.lon };
-  const lp = livePos();
-  return (lp && lp.lat != null) ? { name: "📍 GPS-Position", lat: lp.lat, lon: lp.lon } : null;
-}
-function openMMTabById(id) {   // aus der Stationssuche: MM-Reiter der Leihstation (vorhandenen aktivieren)
-  if (id == null) return;
-  let i = mmTabs.findIndex(t => t.stId === id);
-  if (i < 0) {
-    const stn = mmStationById(id);
-    mmTabs.push({ uid: newTabUid(), stId: id, name: stn ? (stn.name || "Leihstation") : "Leihstation", routes: [], active: -1, more: {} });
-    i = mmTabs.length - 1;
-  }
-  activateMMTab(i);
-}
-function activateMMTab(i) {
-  saveActiveTab();
-  if (!mmTabs[i]) return;
-  activeTab = -1; currentStop = null; currentBus = null; currentTrip = null;
-  stationPanelOpen = true; stationPanelCache = "";
-  routeTabActive = false; helpTabActive = false;
-  mmTabActive = true; mmActiveTab = i;
-  renderTabs(); renderPanels(); renderAlarmInd();
-}
-function closeMMTab(i) {
-  mmTabs.splice(i, 1);
-  if (mmActiveTab === i) {
-    mmActiveTab = -1; mmTabActive = false;
-    if (mmTabs.length) activateMMTab(Math.min(i, mmTabs.length - 1));
-    else if (routeTabs.length) activateRouteTab(0);
-    else if (tabs.length) activateTab(0, false);
-    else { renderTabs(); renderPanels(); renderAlarmInd(); }
-    return;
-  }
-  if (mmActiveTab > i) mmActiveTab--;
-  renderTabs(); renderPanels(); renderAlarmInd();
-}
-function mmWheelRow(v) {   // v1.4.16: eine Rad-Zeile der Stations-Listen, Donkey-App-Link inline hinter dem Namen
-  return '<div class="bkrow"><div class="bkmeta"><div class="bkt">' + (v.t === "ebike" ? "⚡" : "🚲") +
-    " <b>" + escapeHtml(bikeNiceLabel(v)) + "</b>" + donkeyDlChip(v) +
-    (v.fu != null ? ' <span class="dim">· Akku ' + v.fu + " %</span>" : "") +
-    (v.rm != null ? ' <span class="dim">· ca. ' + Math.max(1, Math.round(v.rm / 1000)) + ' km Reichweite</span>' : "") +
-    (v.rs ? ' <span class="dim">· reserviert</span>' : "") + (v.dis ? ' <span class="dim">· gesperrt</span>' : "") +
-    "</div></div></div>";
-}
-function bkWheelDialogBoxHTML(stId, more) {   // v1.4.17: Stations-Überblick im Routing-Dialog unter Punkt 2 (nur bei fixierter Station)
-  const d = donkeyCache && donkeyCache.d;
-  if (!d || stId == null) return "";
-  const all = (d.v || []).filter(v => v && v.st === stId && (v.t === "bike" || v.t === "ebike"));
-  if (!all.length) return "";
-  const free = all.filter(v => !v.rs && !v.dis);
-  const eb = free.filter(v => v.t === "ebike");
-  const n40 = eb.filter(v => v.fu != null && v.fu >= 40).length;
-  const nstd = free.filter(v => v.t === "bike").length;
-  const other = all.length - free.length;
-  // Reihenfolge wie die bekannte Liste: E-Bikes nach Akku absteigend (ohne Wert
-  // ans Ende), dahinter die Standardräder nach Namen; reservierte/gesperrte
-  // stehen mit Hinweis mit dabei, der Zähler zählt nur freie.
-  const list = all.slice().sort((a, b) =>
-    ((a.t === "ebike") ? 0 : 1) - ((b.t === "ebike") ? 0 : 1) ||
-    ((a.fu == null) - (b.fu == null)) || ((b.fu || 0) - (a.fu || 0)) ||
-    bikeNameLabel(a).localeCompare(bikeNameLabel(b), "de"));
-  let h = '<div class="bksub dim">⚡ ' + n40 + ' von ' + eb.length + ' E-Bikes mit mind. 40 % Akku · 🚲 ' + nstd +
-    (nstd === 1 ? " Standardrad" : " Standardräder") +
-    (other ? ' · ' + other + ' reserviert/gesperrt' : '') + '</div>';
-  (more ? list : list.slice(0, 1)).forEach(v => { h += mmWheelRow(v); });
-  if (list.length > 1)
-    h += '<div class="routepick" style="margin-top:2px"><button class="achip" data-bkwmore="1">' +
-      (more ? "weniger anzeigen" : "＋ " + (list.length - 1) + " weitere") + '</button></div>';
-  return h;
-}
-function mmWheelList(titel, list, mt, key) {   // v1.4.16: drei Zeilen direkt sichtbar, Rest hinter Aufklapp-Knopf
-  let h = '<div class="sechead">' + titel + " (" + list.length + ")</div>";
-  if (!list.length)
-    return h + '<div class="bkrow"><div class="bkmeta"><div class="bksub dim">keine im Feed</div></div></div>';
-  const open = !!(mt && mt.more && mt.more[key]);
-  (open ? list : list.slice(0, 3)).forEach(v => { h += mmWheelRow(v); });
-  if (list.length > 3)
-    h += '<div class="bkrow"><button class="achip" data-mmmore="' + key + '">' +
-      (open ? "weniger anzeigen" : "＋ " + (list.length - 3) + " weitere anzeigen") + "</button></div>";
-  return h;
-}
-function renderMMPanel() {   // Kopf = Abholstation mit allen Rädern, darunter die übernommenen MM-Routen
-  const show = mmTabActive && mmActiveTab >= 0 && !!mmTabs[mmActiveTab];
-  mmPanel.hidden = !show;
-  if (!show) { mmPanel.innerHTML = ""; delete mmPanel.dataset.last; return; }
-  const mt = mmTabs[mmActiveTab];
-  if (!mt.more) mt.more = {};   // v1.4.16: Aufklapp-Zustand der beiden Rad-Listen je MM-Reiter
-  const d = donkeyCache && donkeyCache.d;
-  if (!d) {   // Feed nachladen, dann frisch rendern (einmalig je Öffnen; bei Offline kein weiterer Versuch im selben Atemzug)
-    const seq = ++mmPanelSeq;
-    mmPanel.innerHTML = '<div class="srow"><span class="sname dim">Leihrad-Daten (Donkey-Proxy) werden geladen …</span></div>';
-    donkeyData(false).then(ok => {
-      if (seq !== mmPanelSeq) return;
-      if (ok) { if (!mmPanel.hidden) renderMMPanel(); return; }
-      mmPanel.innerHTML = '<div class="srow"><span class="sname dim">⚠ Leihrad-Daten (Donkey-Proxy) momentan nicht erreichbar. MM-Reiter schließen und später erneut öffnen.</span></div>';
-    });
-    return;
-  }
-  const stn = mmStationById(mt.stId);
-  const pos = listPos();
-  let h = '<div class="sechead" title="Micromobility Routing: Abholstation mit allen ihren Rädern, darunter die übernommenen Leihrad-Routen">🚲 MM: ' + escapeHtml(mt.name) + '</div>';
-  if (mt.stId != null && stn) {   // Stations-Kopf: Angaben zur Station und ALLE Räder dort
-    const wheels0 = (d.v || []).filter(v => v && v.st === stn.id && (v.t === "bike" || v.t === "ebike"));
-    const wheels = wheels0.slice().sort((a, b) => dist(pos || stn, a) - dist(pos || stn, b));
-    const free = wheels.filter(v => !v.rs && !v.dis);
-    h += '<div class="bkrow"><div class="bkmeta"><div class="bkt">🅿 ' + escapeHtml(stn.name || "Leihstation") +
-      (stn.cap != null ? ' <span class="dim">· ' + stn.cap + ' Stellplätze</span>' : "") +
-      (pos ? ' <span class="dim">· ~' + Math.round(dist(pos, stn) * 1.3) + ' m zu Fuß (Luftlinie x 1,3)</span>' : "") + '</div>' +
-      '<div class="bksub">' + free.length + (free.length === 1 ? " freies Rad" : " freie Räder") +
-      (wheels.length > free.length ? " · " + (wheels.length - free.length) + " reserviert/gesperrt" : "") + '</div></div></div>';
-    if (wheels.length) {   // v1.4.16: zwei Listen statt einer: E-Bikes nach Akku absteigend,
-      // dahinter Standardräder nach Namen; je Liste die ersten drei direkt sichtbar,
-      // der Rest hinter einem Aufklapp-Knopf. Ohne Akkuwert ans Ende der E-Bike-Liste.
-      const ebikes = wheels.filter(v => v.t === "ebike")
-        .sort((a, b) => ((a.fu == null) - (b.fu == null)) || ((b.fu || 0) - (a.fu || 0)));
-      const bikes = wheels.filter(v => v.t === "bike")
-        .sort((a, b) => bikeNameLabel(a).localeCompare(bikeNameLabel(b), "de"));
-      h += mmWheelList("⚡ E-Bikes", ebikes, mt, "e");
-      h += mmWheelList("🚲 Fahrräder", bikes, mt, "b");
-    } else h += '<div class="bkrow"><div class="bkmeta"><div class="bksub dim">Aktuell stehen dort keine Räder im Feed.</div></div></div>';
-    const stFeats = [bikeFeature(stn.lat, stn.lon, "■ " + (stn.name || "Leihstation"),
-      "Donkey-Leihstation" + (stn.cap != null ? " · " + stn.cap + " Stellplätze" : ""),
-      { _umap_options: { iconClass: "Drop", color: "Teal", iconUrl: UMAP_STATION_ICON } })];
-    wheels.forEach(v => stFeats.push(bikeFeature(v.lat, v.lon,
-      (v.t === "ebike" ? "⚡ E-Bike" : "🚲 Standardrad") + " " + escapeHtml(bikeNameLabel(v)) + (v.fu != null ? " · Akku " + v.fu + " %" : ""),
-      donkeyBikeText(v, stn.name || ""), bikeBikeUmOpt(v))));
-    h += '<div class="bkrow" style="flex-wrap:wrap;gap:6px;align-items:center">' +
-      rtChip(bikeUmapURL(stFeats, stn), "🗺 uMap: Station + Räder",
-        "Die Abholstation und alle dort stehenden Räder auf einer uMap-Karte: Räder mit Akku-Farbmarken (🟢 ab 80 %, 🟡 ab 60 %, 🟴 ab 40 %, 🔴 darunter) und Donkey-Fahrrad-Symbol, die Station als Fahrrad-Parkplatz-Symbol; beim Öffnen wird die momentane GPS-Position frisch abgefragt (Berechtigung fragt diese Seite)") +
-      '</div>';
-  }
-  // 🚲?-Routing-Knopf im Stations-Kopf: Start nach der Punkt-1-Regel, Abholstation im Dialog vorausgewählt und fixiert
-  h += '<div class="bkrow" style="flex-wrap:wrap;gap:6px;align-items:center">' +
-    '<button class="achip" data-mmgostart="1" title="Micromobility Routing mit dieser Abholstation starten: Start ist die GPS-Position des Stationssuchfelds oder der Eintrag des Adressfelds; im Dialog ist die Abholstation vorausgewählt und fixiert (📌)">🚲? MM Routing starten</button>' +
-    '</div>';
-  if (mt.routes.length) {   // übernommene MM-Routen als Unter-Reiter (analog die Fahrten im Stationsreiter)
-    h += '<div class="sechead">MM-Routen in diesem Reiter</div><div class="subtabbar">' +
-      mt.routes.map((mm, ri) =>
-        '<div class="subtab' + (ri === mt.active ? " on" : "") + '" data-mmsub="' + ri +
-        '" title="MM-Route: geplante Ankunft ' + mmClockOfMs(mm.planArrMs) + ' Uhr · Start ' + escapeHtml(String((mm.from && mm.from.name) || "?")) + ' → Ziel ' + escapeHtml(String((mm.dest && mm.dest.name) || "?")) + '"><span class="stt">🚲 MM ' + mmClockOfMs(mm.planArrMs) + '</span>' +
-        ' <button class="tabx" data-mmxsub="' + ri + '" title="MM-Route aus diesem Reiter entfernen">✕</button></div>').join("") +
-      "</div>";
-    const mm = mt.routes[mt.active != null ? mt.active : 0];
-    if (mm) h += mmJourneyHTML(mm);
-  } else h += '<div class="bkrow"><div class="bkmeta"><div class="bksub dim">Noch keine übernommene MM-Route: 🚲? MM Routing starten, 🚴 Gesamte Route abrufen, dann ✔ Als MM-Route übernehmen.</div></div></div>';
-  if (mmPanel.dataset.last !== h) {
-    mmPanel.dataset.last = h;
-    mmPanel.innerHTML = h;
-  }
-  mmTick();   // grüner Fortschritts-Strahl, GPS-Punkt und Aktuell-Uhr der aktiven Route
-}
-mmPanel.addEventListener("click", e => {
-  const mor = e.target.closest("[data-mmmore]");
-  if (mor) {   // v1.4.16: Aufklapp-Knopf einer der beiden Rad-Listen
-    const mt = mmTabs[mmActiveTab];
-    if (mt) {
-      if (!mt.more) mt.more = {};
-      mt.more[mor.dataset.mmmore] = !mt.more[mor.dataset.mmmore];
-      renderMMPanel();
-    }
-    return;
-  }
-  const mmx = e.target.closest("[data-mmxsub]");
-  if (mmx) {   // MM-Route aus dem Unter-Reiter entfernen
-    const mt = mmTabs[mmActiveTab];
-    if (!mt) return;
-    mt.routes.splice(Number(mmx.dataset.mmxsub), 1);
-    if (mt.active >= mt.routes.length) mt.active = mt.routes.length - 1;
-    renderMMPanel();
-    return;
-  }
-  const mms = e.target.closest("[data-mmsub]");
-  if (mms) {   // Unter-Reiter aktivieren
-    const mt = mmTabs[mmActiveTab];
-    if (mt) { mt.active = Number(mms.dataset.mmsub); renderMMPanel(); }
-    return;
-  }
-  const gos = e.target.closest("[data-mmgostart]");
-  if (gos) {   // Routing-Knopf des Stations-Kopfes: Dialog mit fixierter Abholstation, Start nach Punkt-1-Regel
-    const mt = mmTabs[mmActiveTab];
-    if (!mt) return;
-    const stn = mmStationById(mt.stId);
-    openBikeDlg(null, { mmSt: stn ? { id: stn.id, name: stn.name, lat: stn.lat, lon: stn.lon } : null,
-      anchor: mmDefaultStart(), ents: [],
-      title: "🚲? Micromobility Routing" + (stn ? ": Abholstation " + stn.name : "") });
-    return;
-  }
-  const mmul = e.target.closest("[data-uumaplive]");
-  if (mmul) {   // uMap aus dem MM-Reiter: momentane GPS-Position frisch als fünfter Punkt (Berechtigung bei dieser Seite)
-    e.preventDefault();
-    const mt = mmTabs[mmActiveTab];
-    const mm = mt && mt.routes[mt.active];
-    if (!mm) return;
-    const w2c = window.open("about:blank", "_blank");
-    if (!w2c) return;
-    try { w2c.document.write("<!doctype html><meta charset=utf-8><title>uMap</title><body style=\"font-family:sans-serif;color:#333\">Karte wird geöffnet, die momentane GPS-Position wird frisch abgefragt …</body>"); } catch (e3) {}
-    mmFreshPos(8).then(p2 => { w2c.location.href = p2 ? bikeUmapURL(mmUmapFeats(mm), mm.umapCenter, p2) : mmul.href; },
-      () => { w2c.location.href = mmul.href; });
-    return;
-  }
-  const mmenu = e.target.closest("[data-rtmenubtn]");
-  if (mmenu) {   // 🧭-Routing-Menü im MM-Panel auf-/zuklappen
-    const dd = document.getElementById("rtmenu-" + mmenu.dataset.rtmenubtn);
-    if (dd) dd.style.display = dd.style.display === "none" ? "flex" : "none";
-    return;
-  }
-});
-function renderRoutePanel() {
-  const show = routeTabActive && routeActiveTab >= 0 && !!routeTabs[routeActiveTab];   // aktiver paralleler Route-Reiter
-  routePanel.hidden = !show;
-  if (!show) { routePanel.innerHTML = ""; delete routePanel.dataset.last; return; }
-  const rt = routeTabs[routeActiveTab];
-  const a = routeSel.start, b = routeSel.dest;
-  const frz = rt.frozen === true;   // ❄: eingefrorener Reiter-Inhalt (zeigt gecachte Blöcke)
-  const rtFolded = rt.fold === true;   // zugeklappte Titelzeile: ALLES darunter unsichtbar
-  let h = '<div class="sechead" data-rfold="all" title="Reiter-Inhalt komplett ein-/ausklappen: Unter der Titelzeile verschwindet zugeklappt alles bis auf die Titelzeile selbst">' +
-    '<span class="sarr">' + (rtFolded ? "▸" : "▾") + '</span>🧭 Route: ' +
-    escapeHtml(a ? a.label : "?") + " → " + escapeHtml(b ? b.label : "?") +
-    ' <button class="achip" data-rtedit="1" title="Start und Ziel im Routen-Dialog neu wählen – GO eröffnet einen eigenen neuen Reiter, dieser Reiter bleibt unverändert">✎</button>' +
-    ((a && b && a.lat != null && b.lat != null)
-      ? ' <a class="achip" target="_blank" rel="noopener" href="' + routeExtUrl(a, b) +
-        '" title="Diese Route in einer externen Routing-App öffnen (z. B. Google Maps, ÖPNV-Modus)">🗺</a>'
-      : "") +
-    ' <button class="achip' + (frz ? " on" : "") + '" data-rtfreeze="1" title="' +
-    (frz ? "Eingefroren: der Reiter-Inhalt aktualisiert sich nicht mehr – antippen taut auf" :
-      "Reiter-Inhalt einfrieren: der zuletzt angezeigte Stand bleibt unverändert stehen, nichts aktualisiert sich – unterwegs verrutscht nichts") +
-    '">❄</button>' +
-    ' <span class="sarr rtfold" style="margin-left:auto" data-rfold="all">' + (rtFolded ? "▸" : "▾") + "</span></div>";
-  if (!rtFolded) {
-  // Oberer Block = Verbindungssuche (Suchzeile + Verbindungsvorschläge): eigener
-  // ▾-Kopf, zugeklappt bleibt der Block ganz weg; eingefroren (❄ oben) zeigt er
-  // den zuletzt gerenderten Stand und aktualisiert sich nicht mehr.
-  h += '<div class="sechead" data-rfold="top" title="Verbindungssuche ein-/ausklappen (Suchzeile mit Zeit, Produktfilter und die gefundenen Verbindungen)">' +
-    '<span class="sarr">' + (rt.topOpen === false ? "▸" : "▾") + "</span> Verbindungssuche" +
-    (frz ? ' <span class="sfrozen" title="Eingefrorener Stand – ❄ neben der Route-Titelzeile antippen zum Auftauen">❄</span>' : "") +
-    "</div>";
-  if (rt.topOpen === false) {
-    // zugeklappt: kein Inhalt unter dem Kopf
-  } else if (frz && rt.cachedTop) {
-    h += rt.cachedTop;
-  } else {
-    let topHTML = '<div class="rtdlgtop">' +   // v1.6.12: dieselben Kontrollen wie im Route-Dialog, direkt am Reiter (Suche verfeinern ohne Umweg)
-      '<div class="dlabel" style="margin:4px 0 0">Start</div>' + routeFieldHTML("start") + routeAbgHTML("start") +
-      '<div class="rtswap"><button class="achip" data-rtswap="1" title="Start und Ziel miteinander tauschen">⇅ Start und Ziel tauschen</button></div>' +
-      '<div class="dlabel" style="margin:4px 0 0">Ziel</div>' + routeFieldHTML("dest") + routeAbgHTML("dest") +
-      ((routeSel.start && routeSel.dest) ? routeBackendChipsHTML() : "") +   // Router-Wahl (Chips, grau = Grund als Hinweis)
-      '</div><div class="dstage" id="rtSearchBar" style="margin:6px 0; flex-wrap:wrap">' + routeWhenBtnsHTML() +
-      '<input type="datetime-local" class="rttime" id="routeTime" value="' + routeNowTimeVal() + '">' +
-      routeNowChipHTML() +
-      routeProdBtns() + routeMobBtns() + routeRainBtn() +   // v1.6.21: ☂ hinter die Felder, ▶ klar ans Ende der Kontroll-Reihe
-      ' <button class="achip on rtpsearch" data-rtsearch="1" title="Verbindungen suchen (Router: ' + escapeHtml(routeBackendName()) + ', im ✎-Dialog waehlbar) – eröffnet einen neuen Reiter, dieser Reiter bleibt unverändert">▶</button>' +
-      "</div>";
-    if (routeLoading && !routeCons.length) {   // v1.6.21: erste Suche; beim Blättern bleibt die Liste stehen
-      topHTML += '<div style="padding:8px 2px;color:#94a3b8">Suche Verbindungen (Router: ' + escapeHtml(routeBackendName()) + ') …</div>';
-    } else if (routeSearchErr && !routeCons.length) {
-      topHTML += '<div style="padding:8px 2px;color:#f87171">' + escapeHtml(routeSearchErr) + "</div>";
-    } else if (!routeCons.length) {
-      topHTML += '<div style="padding:8px 2px;color:#94a3b8">Noch keine Suche – „▶ Suchen“ ruft die nächsten Verbindungen ab.</div>';
-    } else {
-      if (routeSearchErr) topHTML += '<div style="padding:8px 2px;color:#f87171">' + escapeHtml(routeSearchErr) + "</div>";
-      topHTML += '<div class="rtsortrow"><span class="rtsortlbl">Sortierung</span>' + routeSortBtn() + "</div>";   // v1.6.18: Sortier-Knoepfe als eigener Block direkt ueber der Liste
-      topHTML += routePagingRowHTML(false);   // v1.6.51: ⬆️ Frühere ⬆️ am ANFANG der Ergebnisliste
-      const dfirst = routeCons[0];   // v1.6.12: Hinweiszeile über den Karten, wenn der Direktweg die Liste führt
-      if (dfirst && dfirst.direct && dfirst.why) {
-        topHTML += '<div style="padding:6px 2px;color:#7dd3fc">' +
-          (dfirst.why === "fast"
-            ? "Direktweg zuerst: Er ist am Ziel schneller als jede ÖPNV- und Mikromobilitäts-Verbindung – die weiteren Verbindungen stehen dahinter."
-            : dfirst.why === "empty"
-            ? "Keine ÖPNV-Verbindung gefunden – der direkte " + (dfirst.directKind === "bike" ? "Rad-" : dfirst.directKind === "scoot" ? "Roller-" : "Fuß") + "weg bleibt als einzige Option:"
-            : "Kurzer Direktweg unter 5 Minuten – ganz ohne ÖPNV, ganz oben:") + "</div>";
-      }
-      const cardOf = (c, ci) => {   // v1.6.1: Verbindungs-Karte (auch fuer die Varianten innerhalb einer Gruppe)
-        const chosen = routeChosen.some(r => r.sig === routeSig(c));
-        let x = '<div class="routecon' + (chosen ? " on" : "") + (c.rtNew ? " rtnew" : "") + '" data-rcopen="' + ci +   // v1.6.21: frisch nachgeladene Verbindungen leicht hinterlegt
-          '" title="Antippen: Verbindung als Unter-Reiter öffnen und dorthin springen">' +
-          '<div class="rchead"><span class="rcdur">' + c.dep + " – " + c.arr + "</span>" +
-          "<span>" + c.dur + " min</span>" + routeCdChipHTML(c.depAbsMs) +
-          (c.chg ? '<span class="rtsmall">· ' + c.chg + "× umsteigen</span>" : "") + "</div>";
-        for (const sec of c.secs) {
-          if (sec.kind === "jny") {
-            x += rtJnyHTML(sec);
-          } else {
-            x += '<div class="routesec">' + indSecHTML(sec) + "</div>";
-          }
-        }
-        return x + "</div>";
-      };
-      // v1.6.4: Nicht mehr schaffbare Verbindungen (Aufbruch inklusive Fuß-/
-      // Rad-/Roller-Zubringer bereits vorbei) im Abfahrtsmodus ausblenden;
-      // im Ankunftsmodus bleiben alle Treffer stehen. Die Daten bleiben in
-      // routeCons (Chosen-Updates und Storage arbeiten unberuehrt weiter).
-      // v1.6.5-Bugfix: Die Karten behalten ABSOLUTE Indizes in die unfilterte
-      // routeCons-Liste (v1.6.4 oeffnete der Klick in die gefilterte Liste
-      // hinein und zeigte deshalb mitunter eine andere Verbindung).
-      // v1.6.20: Erreichbarkeit filtert nur im JETZT-Modus (Abfahrtssuche):
-      // nicht mehr Schaffbares bleibt hinter dem "Zeige nicht erreichbare"-
-      // Link versteckt; mit fest gewaehlter Zeit (Modus aus, auch Vergangenheit)
-      // steht ALLES in der Liste, rote "vor X min."-Chips markieren Verpasstes.
-      // v1.6.71: Erreichbarkeit bewertet den spaetesten Aufbruch INKLUSIVE der
-      // fuehrenden Zubringer-Wege (routeLatestStartMs): Eine Fahrt, die bald
-      // abfaehrt, aber deren Fussweg dorthin laenger nicht mehr zu schaffen ist,
-      // gilt jetzt als "nicht erreichbar", auch wenn die Abfahrtszeit der ersten
-      // Fahrt noch in der Zukunft liegt. "Zeige nicht erreichbare" blendet nur
-      // FRISCH Verpasstes ein (Nahbereich hinter jetzt, beim Frühere-Blättern
-      // bis zum Blätterrand erweitert); uralte zurückgeblätterte Treffer
-      // erscheinen nicht mehr. Mit fester Zeit (auch Vergangenheit) und in der
-      // Ankunftssuche bleibt wie bisher ALLES in der Liste.
-      const reachOk = pr => routeArr || routeLatestStartMs(pr[0]) == null || routeLatestStartMs(pr[0]) >= Date.now() - 45000;
-      const hidePast = !routeArr && routeNowMode && !routeShowMissed;
-      const missList = (routeArr || !routeNowMode) ? [] :
-        routeCons.map((cc, i) => [cc, i]).filter(pr => !reachOk(pr) && routeMissedRecent(pr[0]));
-      const missShown = pr => routeArr || !routeNowMode || reachOk(pr) || routeMissedRecent(pr[0]);
-      const shownMap = hidePast
-        ? routeCons.map((cc, i) => [cc, i]).filter(pr => reachOk(pr))
-        : routeCons.map((cc, i) => [cc, i]).filter(pr => missShown(pr));
-      const shownCons = shownMap.map(pr => pr[0]);
-      const cardKey = k => shownMap.hasOwnProperty(k) ? shownMap[k][1] : -1;
-      if (!routeArr && routeNowMode && missList.length)   // v1.6.20: Zeile auch im eingeblendeten Zustand (wieder ausblenden)
-        topHTML += '<div class="rtmissedrow">' +
-          (shownCons.length ? "" :
-            '<span class="rtmisswarn" style="color:#fbbf24">Alle gefundenen Verbindungen sind nicht mehr zeitig zu schaffen – </span>') +
-          '<button class="achip" data-rtmissed="1" title="' +
-          (routeShowMissed ? "Nicht mehr schaffbare Verbindungen wieder ausblenden (JETZT-Modus)" :
-            "Die nicht mehr schaffbaren Verbindungen (rote „vor X min.“-Markierung) mit anzeigen") +
-          '">' + (routeShowMissed ? "Nicht erreichbare ausblenden" : "Zeige nicht erreichbare (" + missList.length + ")") + '</button></div>';
-      const grps = routeGroups(shownCons);   // v1.6.1: fast gleiche Verbindungen (gleiche Fahrt, Ankunft +- 1 min) zusammenfassen
-      for (const g of grps) {
-        topHTML += cardOf(g.rep, cardKey(g.repCi));
-        if (g.items.length > 1) {
-          const rawkey = g.key || routeSig(g.rep), open = !!routeVarShown[rawkey];
-          topHTML += '<div class="rcvars"><button class="achip" data-rtvars="1" data-rvkey="' + escapeHtml(rawkey) +
-            '" title="Fast gleiche Verbindungen (gleiche Fahrt, anderer Ausstieg oder anderer Fuß-, Rad-/Roller-Weg) ein-/ausblenden">' +
-            (open ? "▾" : "▸") + " " + (g.items.length - 1) + " weitere ähnliche Variante" +
-            (g.items.length - 1 > 1 ? "n" : "") + " (gleiche Fahrt, anderer Ausstieg/Weg)</button></div>";
-          if (open)
-            for (const it of g.items)
-              if (it.c !== g.rep) topHTML += cardOf(it.c, cardKey(it.ci));
-        }
-      }
-      topHTML += routePagingRowHTML(true);   // v1.6.51: ⬇️ Spätere ⬇️ am ENDE der Ergebnisliste
-    }
-    rt.cachedTop = topHTML;
-    h += topHTML;
-  }
-  // Gewählte Routen als parallele Unter-Reiter, Titel = Abfahrtszeit an der ersten
-  // Station (Soll, mit Echtzeit aktualisiert) plus Buslinien-Schilder und Minuten
-  // bis zur Abfahrt („los in X min.“, nach Abfahrt „vor X min.“ – grün / gelb ≤ 3
-  // min / rot abgefahren, läuft über den 15-Sekunden-Ticker mit). Darunter der
-  // genaue Verlauf mit ausklappbaren Abschnitten (Haltestellen wie in der
-  // Stationsansicht). Der Block klappt über seinen eigenen Kopf ein und aus
-  // (zugeklappt bleibt er ganz weg); das ❄ neben der Route-Titelzeile friert
-  // den gesamten Reiter-Inhalt auf Wunsch ein.
-  if (routeChosen.length) {
-    h += '<div class="sechead" data-rfold="sub" title="Gewählte Route ein-/ausklappen – zugeklappt bleibt der Block ganz weg">' +
-      '<span class="sarr">' + (rt.subOpen === false ? "▸" : "▾") + "</span> " +
-      (routeChosen.length > 1 ? "Gewählte Routen" : "Gewählte Route") +
-      (frz ? ' <span class="sfrozen" title="Eingefrorener Stand – ❄ neben der Route-Titelzeile antippen zum Auftauen">❄</span>' : "") + "</div>";
-    if (rt.subOpen === false) {
-      // zugeklappt: kein Inhalt unter dem Kopf
-    } else if (frz && rt.cachedSub) {
-      h += rt.cachedSub;
-    } else {
-      let subHTML = '<div class="subtabbar">' + routeChosen.map((r, ri) => {
-        let st = '<span class="stt">' + escapeHtml(r.con.dep);
-        const seenLn = new Set();
-        for (const s of r.con.secs) if (s.kind === "jny" && !seenLn.has(s.line)) {
-          seenLn.add(s.line);
-          st += ' <span class="rtbadge rmini">' + escapeHtml(s.line || "?") + "</span>";
-        }
-        const rEff27 = routeStartEff(r.con);   // v1.6.27: Verspaetung der ersten Fahrt schiebt den Aufbruch
-        st += " " + routeCdChipHTML(rEff27 ? rEff27.effMs : r.con.depAbsMs, "los in ", " min.", null) +   // v1.6.4: gruenn/gelb/rot, letzte 3 min tickend als M:SS
-          routeStartDelayChipHTML(rEff27);
-        st += "</span>";
-        return '<div class="subtab' + (ri === routeActive ? " on" : "") + '" data-rtb="' + ri +
-          '" title="Route: ' + escapeHtml(routeSel.start ? routeSel.start.label : "?") + " → " +
-          escapeHtml(routeSel.dest ? routeSel.dest.label : "?") + '">' + st +
-          ' <button class="tabx" data-rtbx="' + ri + '" title="Route-Unter-Reiter schließen">✕</button></div>';
-      }).join("") + "</div>";
-      const rc = routeChosen[routeActive] || routeChosen[0];
-      if (rc) {
-        const c = rc.con;
-        // v1.6.70: rcEff VOR der ersten Benutzung berechnet (der Kopf des
-        // Unter-Reiters nutzt es schon fuer den los-Countdown; die Deklaration
-        // stand zuvor DANACH, das warf beim ersten Rendern einen ReferenceError
-        // und der Verbindungsklick wirkte komplett tot).
-        const rcEff = routeStartEff(c);   // v1.6.27: Verspaetung der ersten Fahrt verschiebt Aufbruch und Verpasst-Bewertung
-        // Wecker-Glocke (wie im Fahrtverlauf, gelbe Glocke): Zustand über JEDE
-        // Station der Gesamt-Route; öffnet den Wecker-Dialog mit der gemeinsamen
-        // Auswahlliste aller Busse und Bahnen
-        const rtEnts = routeAlarmStations(rc);
-        const rtKeysA = rtEnts.map(x => x.aKey);
-        const rtRingB = rtKeysA.some(k => ringing.has(k));
-        const rtFiredB = rtRingB || rtKeysA.some(k => firedAlarms.has(k));
-        const rtArmedB = rtKeysA.some(k => alarms.has(k));
-        const rtBellCls = rtRingB ? " abell fired ring" : rtFiredB ? " abell fired" : rtArmedB ? " abell on" : " abell";
-        subHTML += '<div class="routecon"><div class="rchead"><span class="rcdur">' + c.dep + " – " + c.arr + "</span>" +
-          "<span>" + c.dur + " min</span>" +
-          (c.chg ? '<span class="rtsmall">· ' + c.chg + "× umsteigen</span>" : "") +
-          routeCdChipHTML(rcEff ? rcEff.effMs : c.depAbsMs, "los in ", " min.", null) +
-          routeStartDelayChipHTML(rcEff) +
-          ' <button class="achip" data-rtrefresh="1" title="Echtzeitdaten neu abrufen und diese Ansicht aktualisieren"' +
-          (routeLoading ? " disabled" : "") + ">↻</button>" +
-          '<button class="' + rtBellCls + '" data-rtalarm="1" title="' +
-            (rtFiredB ? "Wecker ausgelöst – Dialog öffnen (Löschen beendet)" :
-              rtArmedB ? "Wecker gestellt – antippen zum Ändern/Löschen" :
-              "Wecker für eine Station dieser Gesamt-Route stellen (alle Busse und Bahnen gemeinsam)") +
-            '">' + (rtArmedB || rtFiredB ? "🦉" : "🔔") + "</button>" +
-          bikeBtnHTML("h", "Umstieg aufs Leihfahrrad: Abholrad- und Rückgabe-Pulldown ab der dir nächsten Route-Station, offene 4-Punkte-Route über OSM und uMap") + "</div>";
-        // Verbindung nicht mehr fahrbar? (abgefahren per Uhr, oder nach Aktualisierung
-        // nicht mehr von NAH.SH angeboten) – dann mit einem Tipp zurück zur Auswahl.
-        const rcXm = c.depAbsMs != null ? Math.round(((rcEff ? rcEff.effMs : c.depAbsMs) - Date.now()) / 60000) : null;
-        // v1.6.16: Der rote "Aufbruch verpasst"-Warnkasten prueft jetzt das
-        // echte GPS mit: Wer laut Fortschritts-Rechnung schon am Einstieg
-        // steht (Zubringer erledigt bzw. an der ersten Einstiegs-Haltestelle),
-        // hat nichts verpasst – der Kasten wird zum gruenen Hinweis, nur der
-        // reine Uhr-Vergleich ohne Position bleibt rot (wie auf Timos
-        // Screenshot: klar an der Haltestelle, trotzdem "Aufbruch verpasst").
-        const rcPos = (gpsState === "on" && myPos) ? myPos : null;
-        const rcPr = rcPos ? routeProgress(rc, rcPos, Date.now()) : null;
-        const rcGone = !!(rcPr && c.secs && c.secs.length &&
-          (rcPr.fills[0] >= 0.99 ||
-           (rcPr.cur != null && rcPr.cur >= (c.secs[0].kind === "jny" ? 0 : 1))));
-        if (rc.stale || (rcXm != null && rcXm < 0)) {
-          // v1.6.22 (Timo): kurze, nicht-definitive Texte. "Schon aufgebrochen"
-          // unterdrueckt die "nicht mehr angeboten"-Meldung komplett; stattdessen
-          // steht hoechstens noch "Anschluss ggf. verpasst", wenn eine Abfahrt im
-          // Routenverlauf laut Uhr abgefahren ist und das GPS noch VOR diesem
-          // Abschnitt steht.
-          const btnTop = ' <button class="achip" data-rttotop="1" title="Zurück zur Verbindungsauswahl">▲ Verbindungsauswahl</button>';
-          if (rcGone) {
-            let missSi = -1;   // erste laut Uhr abgefahrene Fahrt, die noch nicht sicher gerollt ist
-            if (rcPr && c.secs) c.secs.forEach((sec, si) => {
-              if (missSi >= 0 || sec.kind !== "jny") return;
-              const ms = hhmmAbsMs(sec.dep);   // Planzeit: "gf." deckt Verspaetungen ab
-              if (ms != null && ms < Date.now() - 45000 &&
-                  (rcPr.cur == null || rcPr.cur < si || si === 0)) missSi = si;
-            });
-            subHTML += '<div class="routesec rtstale' + (missSi >= 0 ? "" : " rtgo") + '">' +
-              (missSi >= 0
-                ? "⚠ Anschluss ggf. verpasst: Eine Abfahrt im Routenverlauf ist bereits abgefahren – bitte neu wählen."
-                : "🚶 Schon aufgebrochen: Der Zubringer ist erledigt, du wartet bereits an der Haltestelle.") +
-              btnTop + "</div>";
-          } else if (rc.stale) {
-            subHTML += '<div class="routesec rtstale">⚠ Diese Verbindung wird von der aktuellen Suche nicht mehr angeboten – bitte neu wählen.' + btnTop + "</div>";
-          } else {
-            subHTML += '<div class="routesec rtstale">⚠ Aufbruch ggf. verpasst!' + btnTop + "</div>";
-          }
-        }
-        const lastSi = c.secs.length - 1;
-        // v1.6.5: Der Gesamtfahrtverlauf traegt durchgehend das Zeilen-Schema
-        // des Einzelfahrtsverlaufs (Gep. | Aktuell | Abweichung | los-/da-
-        // Countdown | Name). Die Strahl-Markierungen (blauer Abfahrts- und
-        // Anastations-Strich, Umstiegs-Anschluss, Ziel-Ring, GPS-Punkt) bleiben
-        // unveraendert, das Aufklappen schiebt den bekannten blauen Stations-
-        // Verlauf zwischen Einstiegs- und Ausstiegs-Zeile; die separate
-        // ab/an-Doppelzeile und die Los-/Umstieg-/Ziel-Marker-Zeilen entfallen.
-        subHTML += '<div class="rtrail"><i class="rtspine"></i><i class="rtdot"></i>' +
-          '<div class="rtlegend" title="Spalten wie im Fahrtverlauf einer einzelnen Linie: geplante Uhrzeit, aktuelle bzw. prognostizierte Uhrzeit (kursiv ≈ = Raum-Zeit-Prognose der App), Abweichung (+ rot / zu frueh blau / puenktlich gruen / gelb = leichte Verspaetung laut Raum-Zeit), dahinter der Countdown bis zum Aufbruch bzw. bis zur Ankunft (gruen/gelb/rot)"><span class="lgep">Gep.</span><span class="lakt">Aktuell</span></div>' +
-          // v1.6.29 (Timo): Start GANZ OBEN am Anfang des Verlaufs, da wo der Strahl beginnt:
-          // Label ganz links, dahinter der Startort, umbrechend statt abgeschnitten.
-          (function() {
-            const rt29 = routeTabs[routeActiveTab];
-            const stLab = (rt29 && rt29.sel && rt29.sel.start && rt29.sel.start.label) || c.secs[0].from || "Start";
-            return '<div class="rtprow rtstart" title="Start der Verbindung: ' + escapeHtml(stLab) +
-              '"><span class="rtnamev">🚩 Start · ' + escapeHtml(stLab) + "</span></div>";
-          })() + "";
-        c.secs.forEach((sec, si) => {
-          const lastLeg = si === lastSi;
-          const rail = '<i class="rtleg"><i class="rfill" data-rsi="' + si + '"' +
-            (routeFillLast[si] ? ' style="height:' + routeFillLast[si] + '"' : '') + '></i></i>' +   // v1.6.76: zuletzt gemessene Hoehe inline, kein Neu-Hochwachsen beim Re-Render 
-            (sec.kind === "jny"
-              ? '<i class="rtdep"></i>' + (lastLeg ? '<i class="rtc rtbot"></i>' : '<i class="rtal"></i>')
-              : '<i class="rtlnk"></i>' + (lastLeg ? '<i class="rtc rtbot"></i>' : ""));
-          if (sec.kind === "jny") {
-            const open = !!rc.secOpen[si];
-            const stopsHTML = open ? routeSecStopsHTML(rc, si) : "";   // aufgeklappt: der blaue Verlauf schiebt sich zwischen Einstiegs- und Ausstiegs-Zeile
-            const legCls = ((lastLeg ? " rtlast" : "") + (open && stopsHTML ? " rtopen" : "")).trim();
-            subHTML += rtLegSecHTML(rc, c, sec, si, lastLeg, legCls, rail, stopsHTML);
-          } else {
-            subHTML += rtWalkSecHTML(c, sec, si, lastLeg, rail);
-          }
-        });
-        if (!c.secs.length || c.secs[lastSi].kind !== "jny") {   // Ziel-Zeile, wenn der letzte Abschnitt ein Weg ist (sonst ist die Ausstiegs-Zeile das Ziel)
-          let lastJny = null;
-          for (const s of c.secs) if (s.kind === "jny") lastJny = s;
-          const zP = c.arrP || c.arr;
-          let zR = (c.arrP != null && c.arr != null && c.arr !== c.arrP) ? c.arr : zP;
-          let zChip = (lastJny && lastJny.arrDelay != null ? rtDelaySpan(lastJny.arrDelay) : "");
-          let zCdMs = c.arrAbsMs != null ? c.arrAbsMs : hhmmAbsMs(c.arr);
-          // v1.6.28 (Timo): Die Ziel-Ankunft wird live korrigiert - Echtzeit UND
-          // Raum-Zeit-Prognose des letzten Fahrzeugs, angezeigt im Wechsel.
-          let wLast = null;
-          try { wLast = lastJny ? sztSecWatch(lastJny, lastJny.stops, false, null, null) : null; } catch (e28) {}
-          if (wLast && wLast.delay != null) {
-            const arrPmin = hhmmToMin(lastJny.arrP || lastJny.arr);
-            const knownArr = (c.arrP != null && c.arr != null) ? sztWrapDiff(hhmmToMin(c.arr), hhmmToMin(c.arrP)) : 0;
-            const shift = Math.max(0, (wLast.delay - (knownArr || 0)));   // Prognose ueber die Echtzeit hinaus
-            if (shift > 0 && zCdMs != null) zCdMs += shift * 60000;
-            const pmin = hhmmToMin(zP);
-            const pet = (pmin != null && arrPmin != null) ?
-              arrPmin + wLast.delay + (((pmin - arrPmin) % 1440) + 1440) % 1440 : null;   // Ausstieg-Prognose plus Restweg zum Ziel
-            if (pet != null) {
-              zR = sztBlend(zR || zP || "–", "≈" + sztClockOf(pet));
-              zChip = sztChipBlend(knownArr || 0, wLast.delay);
-            }
-          }
-          const rt29z = routeTabs[routeActiveTab];
-          const zLab = (rt29z && rt29z.sel && rt29z.sel.dest && rt29z.sel.dest.label) || c.secs[lastSi].to || "Ziel";
-          subHTML += '<div class="rtprow rtziel" title="Ziel der Verbindung: ' + escapeHtml(zLab) + ' (Ankunft: Echtzeit, falls verfuegbar; kursiv = Raum-Zeit-Prognose im Wechsel)">' +
-            '<span class="rtnamev">🏁 Ziel · ' + escapeHtml(zLab) + '</span>' +   // v1.6.29 (Timo): Ziel GANZ LINKS, dahinter der Zielort
-            '<span class="tgep">' + escapeHtml(zP || "–") + '</span>' +
-            '<span class="takt">' + zR + '</span>' +
-            zChip +
-            routeCdChipHTML(zCdMs, "da in ", " min", "angekommen") +
-            '</div>';
-        }
-        if (c.secs.length && c.secs[lastSi].kind === "jny") {   // v1.6.29 (Timo): Ziel GANZ UNTEN am Strahl-Ende, auch wenn die letzte Zeile die Ausstiegs-Zeile ist
-          const rt29z2 = routeTabs[routeActiveTab];
-          const zLab2 = (rt29z2 && rt29z2.sel && rt29z2.sel.dest && rt29z2.sel.dest.label) || c.secs[lastSi].to || "Ziel";
-          subHTML += '<div class="rtprow rtziel" title="Ziel der Verbindung: ' + escapeHtml(zLab2) +
-            '"><span class="rtnamev">🏁 Ziel · ' + escapeHtml(zLab2) + "</span></div>";
-        }
-        if (routeScoot === "leih" && c.secs.some(s => s && s.kind === "scoot"))   // v1.6.19: Leihrroller-App-Links (Deep-Links aufs Handy) NUR hier im Unter-Reiter der gewaehlten Verbindung
-          subHTML += '<div class="rtsortrow rtscootrow"><span class="rtsortlbl">🛴 Scooter holen</span>' + scootAppLinksHTML() + '</div>';
-        subHTML += sztConnHTML(c) + "</div></div>";
-      }
-      rt.cachedSub = subHTML;
-      h += subHTML;
-    }
-  }
-  }   // Ende !rtFolded
-  // nur bei geändertem Inhalt neu bauen; laufende Eingabe im Abfahrtsfeld bleibt erhalten
-  const actEl = document.activeElement;
-  const keepTime = (actEl && actEl.id === "routeTime") ? actEl.value : null;
-  if (routePanel.dataset.last !== h) {
-    routePanel.dataset.last = h;
-    routePanel.innerHTML = h;
-    if (keepTime != null) {
-      const ti = document.getElementById("routeTime");
-      if (ti) { ti.value = keepTime; ti.focus(); }
-    }
-  }
-  updateRouteDots();   // Fortschritts-Balken + Punkt nach jedem Rendern stellen
-}
-routePanel.addEventListener("click", e => {
-  // Pfeil im Titelbalken (bzw. am unteren Block): oberen/unteren Routen-Block
-  // ein-/ausklappen – eingeklappt bleibt der zuletzt gerenderte Stand stehen.
-  const rfold = e.target.closest("[data-rfold]");
-  if (rfold && !e.target.closest("button, a")) {   // Knöpfe/Links im Kopf klappen nicht mit
-    const rt = routeTabs[routeActiveTab];
-    if (rt) {
-      if (rfold.dataset.rfold === "sub") rt.subOpen = rt.subOpen === false;
-      else if (rfold.dataset.rfold === "top") rt.topOpen = rt.topOpen === false;
-      else rt.fold = rt.fold === true;   // "Route: …"-Titelzeile: ALLES darunter ein-/ausklappen
-      renderRoutePanel();
-    }
-    return;
-  }
-  const rfroz = e.target.closest("[data-rtfreeze]");
-  if (rfroz) {   // ❄ in der Route-Titelzeile: Reiter-Inhalt einfrieren/auftauen
-    const rt = routeTabs[routeActiveTab];
-    if (rt) {
-      rt.frozen = !(rt.frozen === true);
-      renderRoutePanel();
-    }
-    return;
-  }
-  const mmenu = e.target.closest("[data-rtmenubtn]");
-  if (mmenu) {   // v1.4.12: 🧭-Menüs auch im Routen-Panel auf-/zuklappen
-    const dd = document.getElementById("rtmenu-" + mmenu.dataset.rtmenubtn);
-    if (dd) dd.style.display = dd.style.display === "none" ? "flex" : "none";
-    return;
-  }
-  const rtbx = e.target.closest("[data-rtbx]");
-  if (rtbx) {
-    routeChosen.splice(Number(rtbx.dataset.rtbx), 1);
-    if (routeActive >= routeChosen.length) routeActive = routeChosen.length - 1;
-    renderRoutePanel();
-    return;
-  }
-  const rtb = e.target.closest("[data-rtb]");
-  if (rtb) { routeActive = Number(rtb.dataset.rtb); renderRoutePanel(); return; }
-  const rsec = e.target.closest("[data-rtsec]");
-  if (rsec && !e.target.closest("button, a")) {   // v1.5.6: Die Linien-Zeile klappt auf und zu; Knoepfe/Links darin (etwa das Leihfahrrad des Abschnitts) zaehlen bewusst nicht mit
-    const rc = routeChosen[routeActive];
-    if (rc) { const si = Number(rsec.dataset.rtsec); rc.secOpen[si] = !rc.secOpen[si]; renderRoutePanel(); }
-    return;
-  }
-  const rtexp = e.target.closest("[data-rtexp]");
-  if (rtexp) {
-    // Erweiterung je Abschnitt auf den GESAMTEN Lauf (via JourneyDetails):
-    // Die Basis-Liste bleibt unberuehrt stehen (GPS-Markierung, Delays,
-    // Fortschritt), es werden nur Zeilen vor dem Zustieg und nach dem
-    // Ausstieg ein- bzw. wieder ausgeblendet.
-    const rc = routeChosen[routeActive];
-    const si = Number(rtexp.dataset.rtexp);
-    const sec = rc && rc.con && rc.con.secs && rc.con.secs[si];
-    if (sec && sec.jid) {
-      sec.ext = !sec.ext;
-      if (sec.ext && !(sec.extStops && sec.extStops.length)) {
-        sec.extLoading = true;
-        renderRoutePanel();
-        routeLegFull(sec).then(stops => {
-          sec.extLoading = false;
-          if (stops && stops.length) {
-            sec.extStops = stops;
-            const idx = routeExtOf(sec);
-            if (idx) { sec.extFrom = idx.from; sec.extTo = idx.to; }
-            else { sec.ext = false; sec.extStops = null;   // Lauf passt nicht zum Abschnitt: keine Erweiterung
-              setLocNote("Der Lauf dieser Fahrt konnte dem Abschnitt nicht zugeordnet werden – Erweiterung bleibt aus."); }
-          } else { sec.ext = false;
-            setLocNote("Ganzer Lauf konnte nicht geladen werden (Netzwerk?) – später nochmal versuchen."); }
-          renderRoutePanel();
-        }).catch(() => { sec.extLoading = false; sec.ext = false; renderRoutePanel(); });
-      } else renderRoutePanel();
-    }
-    return;
-  }
-  const bell = e.target.closest("[data-abg]");   // v1.6.12: NAH.SH-Abgleich der Inline-Felder oben im Reiter
-  if (bell) {
-    const p = bell.dataset.abg.split(":");
-    routeAbgPick(p[0], Number(p[1]), false);
-    renderRoutePanel();
-    return;
-  }
-  const rpick = e.target.closest("[data-rtpick]");   // v1.6.12: Inline Start-/Ziel-Felder: Auswahl-Dialoge wie im Route-Dialog
-  if (rpick) {
-    const parts = rpick.dataset.rpick.split(":");
-    openRoutePicker(parts[0], parts[1]);
-    return;
-  }
-  const rgps = e.target.closest("[data-rtgps]");
-  if (rgps) { routeGpsBtn(rgps.dataset.rtgps); return; }
-  const rswap = e.target.closest("[data-rtswap]");
-  if (rswap) {   // v1.6.12: Inline Start und Ziel tauschen (wie im Dialog)
-    const s0 = routeSel.start;
-    routeSel.start = routeSel.dest;
-    routeSel.dest = s0;
-    routeAbg.start = null; routeAbg.dest = null;
-    renderRoutePanel();
-    return;
-  }
-  const rclr = e.target.closest("[data-rtclear]");
-  if (rclr) {   // v1.6.12: Inline Start-/Ziel-Feld leeren
-    routeSel[rclr.dataset.rtclear] = null;
-    routeAbg[rclr.dataset.rtclear] = null;
-    renderRoutePanel();
-    return;
-  }
-  const rbe = e.target.closest("[data-rtbe]");   // v1.6.12: Inline Router-Chips
-  if (rbe) {
-    const info = routeBackends().find(x => x.id === rbe.dataset.rtbe);
-    if (!info) return;
-    if (!info.en) { setLocNote("🤖 " + info.label + " passt nicht zu dieser Suche: " + info.why); return; }
-    routeSel.backend = info.id;
-    renderRoutePanel();
-    return;
-  }
-  const rcop = e.target.closest("[data-rcopen]");
-  if (rcop) { openRouteCon(Number(rcop.dataset.rcopen)); return; }
-  const rbk = e.target.closest("[data-rtbike]");
-  if (rbk) {   // 🚲?: Umstieg aufs Leihfahrrad (Kopf = nächste Route-Station, Block = 1:1 Anfangs-/Endpunkt)
-    openBikeDlg(rbk.dataset.rtbike === "h" ? "h" : Number(rbk.dataset.rtbike));
-    return;
-  }
-  if (e.target.closest("[data-rtalarm]")) {   // gelbe Glocke: Wecker-Dialog über die Gesamt-Route
-    openRouteAlarmDialog();
-    return;
-  }
-  if (e.target.closest("[data-rtalt]")) {   // v1.6.28: Anschluss-Alternativen wählen
-    const b28 = e.target.closest("[data-rtalt]");
-    const rt28 = routeTabs[routeActiveTab];
-    routeAltCtx = {
-      line: b28.dataset.rtaltLine || "",
-      exitName: b28.dataset.rtaltExit || "",
-      exitLat: (b28.dataset.rtaltLat != null && b28.dataset.rtaltLat !== "") ? Number(b28.dataset.rtaltLat) : null,
-      exitLon: (b28.dataset.rtaltLon != null && b28.dataset.rtaltLon !== "") ? Number(b28.dataset.rtaltLon) : null };
-    openRouteDlg(true);   // gewohnter Dialog: Ziel bleibt voreingetragen, GO eröffnet einen neuen Reiter daneben
-    return;
-  }
-  if (e.target.closest("[data-rtrefresh]")) {
-    if (refetchGateOk("rtsearch")) routeRunSearch();   // Echtzeitdaten nachladen; Unter-Reiter werden mit angehoben
-    else setLocNote("↻ zuletzt vor wenigen Sekunden gedrückt – frühestens in 5 Sekunden wieder.");
-    return;
-  }
-  if (e.target.closest("[data-rttotop]")) {   // zurück zur Verbindungsauswahl (Karten oben)
-    const rtX = routeTabs[routeActiveTab];
-    if (rtX && rtX.topOpen === false) { rtX.topOpen = true; renderRoutePanel(); }   // Block ist zu: erst aufklappen
-    const el = routePanel.querySelector(".routecon") ||
-      routePanel.querySelector(".dstage") || routePanel;
-    if (el && el.scrollIntoView) el.scrollIntoView({ behavior: "smooth", block: "start" });
-    return;
-  }
-  const so = e.target.closest("[data-stopopen]");
-  if (so) { openTab(so.dataset.stopopen); return; }   // Haltestelle im Abschnitts-Verlauf: eigener Reiter
-  const srq = e.target.closest("[data-stoprt]");
-  if (srq) { rtStopOpenTap(srq.dataset.stoprt, srq.dataset.stoplat, srq.dataset.stoplon); return; }   // v1.6.23: Fern-Station zuzuordnen
-  if (e.target.closest("[data-rtnowmode]")) {   // v1.6.20: JETZT-Schalter (Modus, kein Einmal-Knopf)
-    routeNowToggle();
-    return;
-  }
-  if (e.target.closest("[data-rtmissed]")) {   // v1.6.20: nicht mehr Schaffbare ein-/ausblenden
-    routeShowMissed = !routeShowMissed;
-    renderRoutePanel();
-    return;
-  }
-  const rwhen = e.target.closest("[data-rtwhen]");
-  if (rwhen) {
-    routeArrSet(rwhen.dataset.rtwhen === "arr");
-    renderRoutePanel();
-    return;
-  }
-  const rsort = e.target.closest("[data-rtsort]");
-  if (rsort) {   // v1.6.1: Sortier-Knopf, Liste sofort neu sortieren (keine neue Suche)
-    const k = String(rsort.dataset.rtsort || "");
-    if (k === "heur" || k === "arr" || k === "dur" || k === "chg") {
-      routeSort = k;
-      try { localStorage.setItem("kvg-routesort161", k); } catch (e2) {}
-      routeApplySort(routeCons);
-      renderRoutePanel();
-    }
-    return;
-  }
-  const rvars = e.target.closest("[data-rtvars]");
-  if (rvars) {   // v1.6.1: aehnliche Varianten einer zusammengefassten Verbindung auf-/zuklappen
-    const key = String(rvars.dataset.rvkey || "");
-    routeVarShown[key] = !routeVarShown[key];
-    renderRoutePanel();
-    return;
-  }
-  const rpm = e.target.closest("[data-rtpagemore], [data-rtpageearlier]");
-  if (rpm && !routeLoading && routeCons.length && !routeArr) {
-    if (rpm.dataset.rtpageearlier != null && routeNowMode && !routeShowMissed) {   // v1.6.71: Blick in die Vergangenheit zeigt Verpasstes automatisch mit
-      routeShowMissed = true;
-      setLocNote("Frühere Verbindungen: Nicht mehr erreichbare werden automatisch mit angezeigt.");
-    }
-    routeMoreCons(rpm.dataset.rtpageearlier != null ? -1 : 1);   // v1.4.8 weitere; v1.6.21 auch frühere, Liste bleibt stehen
-    return;
-  }
-  const rcycl = e.target.closest("[data-rtcycl]");
-  if (rcycl) {
-    routeProd = routeProd === "all" ? "bus" : routeProd === "bus" ? "rail" : "all";
-    try { localStorage.setItem("kvg-routeprod", routeProd === "all" ? "all" : routeProd); } catch (e2) {}
-    renderRoutePanel();
-    if (routeCons.length || routeSearchErr) setLocNote("Produktfilter geändert – ▶ eröffnet einen neuen Reiter mit der neuen Suche.");
-    return;
-  }
-  const mb = e.target.closest("[data-rtbike], [data-rtscoot]");   // v1.6.15: Zubringer-Schalter (aus -> eigen -> leih -> aus) und erneut suchen
-  if (mb) {
-    if (mb.dataset.rtbike != null) { routeBike = ROUTE_MOB_CYCLE[routeBike] || "aus"; try { localStorage.setItem("kvg-routemobbike", routeBike); } catch (e2) {} }
-    else { routeScoot = ROUTE_MOB_CYCLE[routeScoot] || "aus"; try { localStorage.setItem("kvg-routemobscoot", routeScoot); } catch (e2) {} }
-    renderRoutePanel();
-    if (routeCons.length || routeSearchErr) setLocNote("Zubringer-Modus geändert – ▶ eröffnet einen neuen Reiter mit der neuen Suche.");
-    return;
-  }
-  if (e.target.closest("[data-rtedit]")) {
-    openRouteDlg(false);   // derselbe Routen-Dialog, aber gebunden an diesen Reiter: Start/Ziel (und Zeit) neu wählen
-    return;
-  }
-  if (e.target.closest("[data-rtsearch]")) {
-    if (!routeNowMode) {   // v1.6.20: JETZT sucht ab jetzt, das Feld laeuft nur mit
-      const ti = document.getElementById("routeTime");
-      if (ti) routeSel.time = ti.value || "";
-    }
-    // v1.6.30 (Timo): Play oben im Reiter plant NIEMALS den offenen Reiter um -
-    // jede Suche eroeffnet einen eigenen neuen parallelen Reiter daneben.
-    openNewRouteTab();
-    routeRunSearch();
-    routeScrollToResults();   // v1.6.78: zur Ergebnis-Stelle springen, die Treffer bauen sich dort auf
-  }
-});
-routePanel.addEventListener("change", e => {
-  if (e.target.id === "routeTime" || (e.target.classList && e.target.classList.contains("rttime"))) {
-    // v1.6.20: eigene Datum-/Uhrzeit-Wahl beendet den JETZT-Modus
-    routeSel.time = e.target.value || "";
-    routeNowManual();
-    routeShowMissed = false;
-    routePastSeenMs = null; routePastJumpMin = 10;   // v1.6.71: neues Zeit-Fenster; v1.6.74: Rueckwaerts-Sprung zuruecksetzen
-    renderRoutePanel();
-    return;
-  }
-  if (e.target.closest("[data-rtrain]")) {   // v1.6.12 ☂ Regenschirm: Zeit im Freien minimieren – sofort neu bewerten/suchen
-    routeRain = !!(e.target && e.target.checked);
-    try { localStorage.setItem("kvg-routeumbrella", routeRain ? "1" : "0"); } catch (e2) {}
-    if (routeCons.length) { routeCons = routeApplySort(routeCons); }   // v1.6.21: ☂ bewertet die fertige Liste sofort neu, die Suche läuft über ▶
-    renderRoutePanel();
-    if (routeCons.length || routeSearchErr) setLocNote("☂ Regenschirm umgestellt – Liste neu bewertet, ▶ startet ggf. eine neue Suche.");
-    return;
-  }
-  if (e.target.closest("[data-rtbikespeed]")) {   // Fahrrad-Tempo: Strecke neu gerechnet
-    const v = Number(e.target.value);
-    if (v === 15 || v === 20 || v === 25) {
-
-      bikeSpeed = v;
-      try { localStorage.setItem("kvg-bikespeed", String(v)); } catch (e2) {}
-      renderRoutePanel();
-      if (routeCons.length || routeSearchErr) setLocNote("Fahrrad-Tempo geändert – ▶ startet die neue Suche.");
-    }
-    return;
-  }
-  if (e.target.closest("[data-rtscootmin]")) {   // Spar-Schwelle: Auswahl hinter den Fahrrad-/Roller-Schaltern (v1.6.15)
-    const v = Number(e.target.value);
-    if (v === 0 || v === 5 || v === 10 || v === 15) {
-      routeScootMin = v;
-      try { localStorage.setItem("kvg-routescootmin", String(v)); } catch (e2) {}
-      renderRoutePanel();
-      if (routeCons.length || routeSearchErr) setLocNote("Spar-Schwelle geändert – ▶ startet die neue Suche.");
-    }
-  }
-});
-// --- Routen-Dialog (Start, Ziel, Abfahrtszeit) ---
-function routeFieldHTML(which) {
-  const sel = routeSel[which];
-  if (sel) {
-    return '<div class="routefield"><span class="routelab">📍 ' + escapeHtml(sel.label) + "</span>" +
-      (sel.gps ? routeGpsChipHTML(which) : "") +
-      '<button class="achip" data-rtclear="' + which + '" title="Auswahl löschen">✕</button></div>';
-  }
-  return '<div class="routepick">' +
-    '<button class="achip" data-rtpick="addr:' + which + '">🔍 Adresse</button>' +
-    '<button class="achip" data-rtpick="addrfav:' + which + '">⭐ Adresse</button>' +
-    '<button class="achip" data-rtpick="stop:' + which + '">🚏 Station</button>' +
-    '<button class="achip" data-rtpick="stopfav:' + which + '">⭐ Station</button>' +
-    routeGpsChipHTML(which) + '</div>';
-}
-// GPS-Knopf fuer Start/Ziel im Route-Dialog (v1.6.77): grau = Position uebernehmen,
-// gruen = laeuft regelmaessig mit der Position mit (Druck pausiert, gelb),
-// gelb = pausiert, Druck uebernimmt frisch und fuehrt wieder laufend nach.
-// ✕ (data-rtclear) nimmt die Auswahl zurueck.
-let gpsTakeWhich = "start";   // Start/Ziel, fuer das die laufende GPS-Uebernahme gilt
-function routeGpsChipHTML(which) {
-  const sel = routeSel[which];
-  return '<button class="achip rtgps' + gpsBtnCls(gpsLocalBtnState(sel && sel.gps ? sel : null, "route:" + which)) +
-    '" data-rtgps="' + which + '" title="GPS-Position als ' +
-    (which === "start" ? "Start" : "Ziel") +
-    ': grau = übernehmen, grün = läuft laufend mit der Position mit (Druck pausiert), gelb = pausiert, Druck übernimmt frisch und läuft wieder laufend nach">◎ GPS</button>';
-}
-// GPS-Sortier-Ursprung je Feld der Start-/Ziel-AUSWAHL (Route-Dialog): Drei
-// Zustaende je Feld, unabhaengig vom globalen GPS-Schalter (kvg-rtpickgps).
-// grau = nichts uebernommen: Treffer alphabetisch bzw. nach Aehnlichkeit;
-// gruen = gespeicherte Position sortiert die Treffer nach Entfernung und bleibt
-// als interne Koordinate stehen, bis sie neu uebernommen wird;
-// gelb = Position > 200 m weggewandert, Druck nimmt die neue sofort.
-function routePickGpsState(which) {
-  if (gpsState === "searching") return "busy";
-  const st = routePickGps[which];
-  if (!st) return "off";
-  if (gpsState !== "on" || !gpsFollow["rpick:" + which]) return "stale";   // v1.6.77: gelb = pausiert, gruen = laeuft laufend nach
-  return "ok";
-}
-function routePickGpsTitle(which) {
-  const st = routePickGpsState(which);
-  const w = which === "start" ? "Start" : "Ziel";
-  return st === "ok" ? "GPS-Sortierung der " + w + "-Auswahl läuft regelmaessig mit der Position mit – Druck pausiert (gelb), der Ursprung bleibt stehen"
-    : st === "stale" ? "GPS-Sortierung pausiert (Ursprung bleibt stehen) – Druck übernimmt frisch und führt wieder laufend nach"
-    : st === "busy" ? "Ortung läuft …"
-    : "GPS-Position als Sortier-Ursprung der " + w + "-Auswahl übernehmen – der Knopf wird grün und führt die Position laufend nach";
-}
-function pickOrigin(which) { return (routePickGps && routePickGps[which]) || null; }
-function routePickGpsClick(which) {
-  const st = routePickGpsState(which);
-  if (st === "busy") return;
-  if (st === "ok") {   // v1.6.77: gruen = laeuft regelmaessig nach, Druck pausiert (gelb), Ursprung bleibt stehen
-    gpsFollowOff("rpick:" + which);
-    setLocNote("GPS-Sortierung der " + (which === "start" ? "Start" : "Ziel") +
-      "-Auswahl pausiert (Knopf gelb), der Ursprung bleibt stehen. Erneuter Druck übernimmt frisch und führt wieder laufend nach.");
-    return;
-  }
-  gpsFollowOn("rpick:" + which, myPos);   // gelb/grau: frisch uebernehmen, danach laeuft das Nachfuehren mit
-  gpsTakeOverFor("rpick:" + which);
-}
-function routePickGpsAdopt(which, p, quiet) {   // v1.6.77: quiet = laufende Follow-Uebernahme ohne Hinweis
-  if (!p) return;
-  routePickGps[which] = { lat: p.lat, lon: p.lon, acc: Math.round(p.accuracy || 0), t: Date.now() };
-  saveRoutePickGps();
-  updateGpsBtns(true);
-  if (!quiet) setLocNote("📍 GPS-Position (±" + Math.round(p.accuracy || 0) + " m) als Sortier-Ursprung der " +
-    (which === "start" ? "Start" : "Ziel") + "-Auswahl übernommen – Treffer nach Entfernung.");
-}
-function routeGpsSet(which, p, quiet) {
-  if (!p) return;
-  const e = routeSel[which] && routeSel[which].gps ? routeSel[which] : {};
-  e.kind = "addr"; e.gps = true;
-  e.label = "GPS-Position (±" + Math.round(p.accuracy || 0) + " m)";
-  e.name = e.label;
-  e.lat = p.lat; e.lon = p.lon;
-  // NAH.SH nimmt Koordinaten direkt als lid (live getestet, auch als Ziel):
-  // kein LocMatch-Umweg, kein 1-km-Radius noetig
-  e.lid = "A=2@O=GPS-Position@X=" + Math.round(p.lon * 1e6) + "@Y=" +
-    Math.round(p.lat * 1e6) + "@U=101@L=980000001@";
-  e.locType = "A";
-  routeSel[which] = e;
-  const w = document.getElementById("routeDlg");
-  if (w) w.innerHTML = routeDlgHTML();   // Feldzeile (mit x) neu rendern
-  else rtdUpdate();   // v1.6.12: kein Dialog offen – Inline-Felder oben im Route-Reiter auffrischen
-  updateGpsBtns(true);
-  if (!quiet) setLocNote("📍 GPS-Position (±" + Math.round(p.accuracy || 0) + " m) als " +
-    (which === "start" ? "Start" : "Ziel") + " der Route übernommen.");   // v1.6.77: quiet = laufende Follow-Uebernahme ohne Hinweis
-}
-function routeGpsAdopt(p) { routeGpsSet(gpsTakeWhich, p); }
-function routeGpsBtn(which) {
-  gpsTakeWhich = which;
-  gpsBtnClick("route", routeSel[which] && routeSel[which].gps ? routeSel[which] : null);   // v1.6.77: grau: übernehmen + laufend nachführen, grün: Druck pausiert (gelb), gelb: frisch + wieder laufend
-}
-let routeAltCtx = null;   // v1.6.28: Anschluss-Alternativen { line, exitName, exitLat, exitLon } oder null
-function routeAltButtonsHTML() {   // v1.6.28: zusaetzliche Start-Optionen im gewohnten Dialog
-  if (!routeAltCtx) return "";
-  const ex = routeAltCtx.exitLat != null && routeAltCtx.exitLon != null;
-  return '<div class="rtswap" title="Alternativen-Suche ab hier: Mit dem aktuellen Bus mitfahren (eigene GPS-Position an Bord) oder am geplanten Ausstieg der Linie ' +
-    escapeHtml(routeAltCtx.line || "?") + ' neu planen - das Ziel bleibt unverändert voreingetragen">' +
-    '<button class="achip" data-rtaltbus="1">🚌 Mit Bus ' + escapeHtml(routeAltCtx.line || "?") + ' (GPS)</button>' +
-    (ex ? ' <button class="achip" data-rtaltexit="1">🚏 Ausstieg ' + escapeHtml(routeAltCtx.exitName || "?") + '</button>' : "") +
-    '</div>';
-}
-function routeDlgHTML() {
-  return '<div class="dlg">' +
-    '<div class="dtitle">🧭 Route planen</div>' +
-    '<label class="dlabel">Start</label>' + routeFieldHTML("start") + routeAltButtonsHTML() + routeAbgHTML("start") +
-    '<div class="rtswap"><button class="achip" data-rtswap="1" title="Start und Ziel miteinander tauschen">⇅ Start und Ziel tauschen</button></div>' +
-    '<label class="dlabel">Ziel</label>' + routeFieldHTML("dest") + routeAbgHTML("dest") +
-    ((routeSel.start && routeSel.dest) ? routeBackendChipsHTML() : "") +   // v1.6.0: Router-Wahl erst mit Start UND Ziel
-    '<div class="rtswap">' + routeMobBtns().trim() + '</div>' +   // v1.6.15: Fahrrad-/Roller-Schalter auch im Dialog (Suche läuft über ▶)
-    '<label class="dlabel">Zeit (' + (routeArr ? "Ankunft" : "Abfahrt") + ")</label>" +
-    '<div class="dstage">' + routeWhenBtnsHTML() +
-      '<input type="datetime-local" class="rttime" value="' + routeNowTimeVal() + '">' +
-      routeNowChipHTML() + ' ' + routeRainBtn().trim() + '</div>' +   // v1.6.21 ☂: mit dem ▶ getauscht - der steht klar rechts unten
-    '<div class="dbtns"><button class="acancel">Abbrechen</button>' +
-      '<button class="aok" data-rtgo="1">▶ Route suchen</button></div>' +
-    '</div>';
-}
-function openRouteDlg(newTab) {
-  newTab = newTab !== false;   // Standard: der Dialog eröffnet bei GO einen NEUEN parallelen Reiter
-  const old = document.getElementById("routeDlg");
-  if (old) { old.remove(); return; }
-  if (newTab) {   // Dialog arbeitet auf einer Kopie von Start/Ziel, bis GO den neuen Reiter eröffnet
-    saveActiveRouteTab();
-    routeSel = { start: routeSel && routeSel.start ? Object.assign({}, routeSel.start) : null,
-      dest: routeSel && routeSel.dest ? Object.assign({}, routeSel.dest) : null,
-      time: routeSel ? routeSel.time : "",
-      backend: "auto" };   // neuer Reiter startet immer mit Auto (v1.6.0); bestehende Wahl bleibt nur beim Bearbeiten des Reiters erhalten
-  } else if (routeActiveTab >= 0) {   // Bearbeiten: Dialog bindet an den aktiven Reiter
-    loadRouteTab(routeActiveTab);
-  }
-  const cancelDlg = () => {
-    if (newTab && routeActiveTab >= 0 && routeTabs[routeActiveTab]) loadRouteTab(routeActiveTab);   // Kopie verwerfen
-  };
-  const wrap = document.createElement("div");
-  wrap.className = "dlgwrap"; wrap.id = "routeDlg";
-  wrap.innerHTML = routeDlgHTML();
-  wrap.addEventListener("change", e => {
-    if (e.target.classList.contains("rttime")) {   // v1.6.20: eigene Zeitwahl -> JETZT aus
-      routeSel.time = e.target.value;
-      routeNowManual();
-      routeShowMissed = false;
-      routePastSeenMs = null; routePastJumpMin = 10;   // v1.6.71: neues Zeit-Fenster; v1.6.74: Rueckwaerts-Sprung zuruecksetzen
-      wrap.innerHTML = routeDlgHTML();
-    }
-    if (e.target.closest("[data-rtrain]")) {   // v1.6.12 ☂ Regenschirm: Zeit im Freien minimieren
-      routeRain = !!(e.target && e.target.checked);
-      try { localStorage.setItem("kvg-routeumbrella", routeRain ? "1" : "0"); } catch (e2) {}
-      wrap.innerHTML = routeDlgHTML();   // Haken-Zustand direkt am Dialog auffrischen (Suche läuft erst über ▶)
-    }
-    if (e.target.closest("[data-rtbikespeed]")) {   // v1.6.15: Fahrrad-Tempo im Dialog (Suche läuft über ▶)
-      const v = Number(e.target.value);
-      if (v === 15 || v === 20 || v === 25) { bikeSpeed = v; try { localStorage.setItem("kvg-bikespeed", String(v)); } catch (e2) {} }
-    }
-    if (e.target.closest("[data-rtscootmin]")) {   // v1.6.15: Spar-Schwelle im Dialog
-      const v = Number(e.target.value);
-      if (v === 0 || v === 5 || v === 10 || v === 15) { routeScootMin = v; try { localStorage.setItem("kvg-routescootmin", String(v)); } catch (e2) {} }
-    }
-  });
-  wrap.addEventListener("click", e => {
-    if (e.target === wrap) { wrap.remove(); cancelDlg(); return; }
-    const dmode = e.target.closest("[data-rtbike], [data-rtscoot]");   // v1.6.15: Schalter im Dialog zyklisch (ohne Suche)
-    if (dmode) {
-      if (dmode.dataset.rtbike != null) { routeBike = ROUTE_MOB_CYCLE[routeBike] || "aus"; try { localStorage.setItem("kvg-routemobbike", routeBike); } catch (e2) {} }
-      else { routeScoot = ROUTE_MOB_CYCLE[routeScoot] || "aus"; try { localStorage.setItem("kvg-routemobscoot", routeScoot); } catch (e2) {} }
-      wrap.innerHTML = routeDlgHTML();
-      return;
-    }
-    const pick = e.target.closest("[data-rtpick]");
-    if (pick) { const parts = pick.dataset.rtpick.split(":"); openRoutePicker(parts[0], parts[1]); return; }
-    const rg = e.target.closest("[data-rtgps]");
-    if (rg) { routeGpsBtn(rg.dataset.rtgps); return; }
-    const clr = e.target.closest("[data-rtclear]");
-    if (clr) { routeSel[clr.dataset.rtclear] = null; wrap.innerHTML = routeDlgHTML(); return; }
-    const alb = e.target.closest("[data-rtaltbus], [data-rtaltexit]");   // v1.6.28: Alternativen-Start
-    if (alb) {
-      if (alb.dataset.rtaltbus != null) {
-        const p28 = (gpsState === "on" && myPos) ? myPos : null;
-        routeSel.start = p28 ? { label: "🚌 Mit Bus " + (routeAltCtx ? routeAltCtx.line : "?"), lat: p28.lat, lon: p28.lon } : null;
-        if (!p28) setLocNote("🚌 GPS ist aus - bitte ◎ oben einschalten oder stattdessen den Ausstieg als Start wählen.");
-      } else if (routeAltCtx) {
-        routeSel.start = { label: routeAltCtx.exitName, lat: routeAltCtx.exitLat, lon: routeAltCtx.exitLon };
-      }
-      wrap.innerHTML = routeDlgHTML();
-      return;
-    }
-    if (e.target.closest("[data-rtswap]")) {   // Start und Ziel miteinander tauschen
-      const s0 = routeSel.start;
-      routeSel.start = routeSel.dest;
-      routeSel.dest = s0;
-      routeAbg.start = null; routeAbg.dest = null;   // Abgleich-Zustand gehört zur alten Feldbelegung
-      wrap.innerHTML = routeDlgHTML();
-      return;
-    }
-    const abg = e.target.closest("[data-abg]");   // NAH.SH-Abgleich: Treffer wählen
-    if (abg) {
-      const p = abg.dataset.abg.split(":");
-      routeAbgPick(p[0], Number(p[1]), false);
-      return;
-    }
-    if (e.target.closest("[data-rtnowmode]")) { routeNowToggle(); return; }   // v1.6.20: echter Modi-Schalter
-    const be = e.target.closest("[data-rtbe]");   // v1.6.0: Router-Chip
-    if (be) {
-      const info = routeBackends().find(x => x.id === be.dataset.rtbe);
-      if (!info) return;
-      if (!info.en) { setLocNote("🤖 " + info.label + " passt nicht zu dieser Suche: " + info.why); return; }   // grauer Chip: Grund anzeigen
-      routeSel.backend = info.id;
-      wrap.innerHTML = routeDlgHTML();   // Chips neu zeichnen (Auswahl und Grauzustand auffrischen)
-      return;
-    }
-    const dwhen = e.target.closest("[data-rtwhen]");
-    if (dwhen) { routeArrSet(dwhen.dataset.rtwhen === "arr"); wrap.innerHTML = routeDlgHTML(); return; }
-    if (e.target.closest(".acancel")) { wrap.remove(); routeAltCtx = null; cancelDlg(); return; }
-    if (e.target.closest("[data-rtgo]")) {
-      if (!routeSel.start || !routeSel.dest) { setLocNote("🧭 Bitte Start und Ziel wählen."); return; }
-      if (routeNowMode) routeSel.time = "";   // v1.6.20: JETZT sucht ab jetzt
-      wrap.remove();
-      {   // v1.6.30 (Timo): GO eroeffnet IMMER einen neuen parallelen Reiter -
-        // der offene Reiter bleibt unangetastet und schliesst nur ueber sein eigenes X.
-        const rt28 = openNewRouteTab();
-        if (routeAltCtx && rt28) { rt28.altAuto = true; routeAltCtx = null; }   // v1.6.28: beste gefundene Verbindung automatisch oeffnen
-        routeRunSearch();
-        routeScrollToResults();   // v1.6.78: Dialog-Suche springt zur Ergebnis-Stelle des neuen Reiters
-      }
-    }
-  });
-  document.body.appendChild(wrap);
-}
-// --- Auswahl-Dialoge für Start/Ziel (Adresse, Favoriten, Station) ---
-function openRoutePicker(kind, which, sink) {   // sink (v1.4.5): Treffer direkt uebernehmen (Bike-/Roller-Dialog), kein routeSel/NAH.SH-Abgleich
-  const sinkPos = () => { try { return gpsState === "on" ? livePos() : null; } catch (e) { return null; } };
-  const old = document.getElementById("routePickDlg");
-  if (old) { old.remove(); return; }
-  const wrap = document.createElement("div");
-  wrap.className = "dlgwrap"; wrap.id = "routePickDlg";
-  const titles = { addr: "🔍 Adresse suchen", addrfav: "⭐ Adressfavoriten",
-                   stop: "🚏 Haltestelle suchen", stopfav: "⭐ Haltestellenfavoriten" };
-  // GPS-Sortier-Chip je Feld (Start/Ziel): grau = alphabetisch/Ähnlichkeit, grün =
-  // Treffer nach Entfernung zur gespeicherten Position, gelb = neu übernehmen.
-  wrap.innerHTML = '<div class="dlg"><div class="dtitle">' + titles[kind] + "</div>" +
-    (sink ? "" :
-    '<div class="rtswap"><button class="achip rtgps' + gpsBtnCls(routePickGpsState(which)) +
-    '" data-rpickgps="' + which + '" title="' + escapeHtml(routePickGpsTitle(which)) +
-    '">◎ GPS-Sortierung</button></div>') +
-    ((kind === "addr" || kind === "stop")
-      ? '<input class="rtq" id="routeQ" placeholder="' +
-        (kind === "addr" ? "Adresse eingeben, z. B. Legienstraße 14, Kiel"
-                         : "Haltestelle eingeben – leer: nächste Haltestellen") + '">'
-      : "") +
-    '<div id="routePickList"></div>' +
-    '<div class="dbtns"><button class="acancel">Zurück</button></div></div>';
-  const listEl = () => wrap.querySelector("#routePickList");
-  let cur = [], timer = null;
-  let refreshList = () => {};   // je kind: Liste bei GPS-Änderung neu sortiert aufbauen
-  function rows(entries) {
-    cur = entries;
-    listEl().innerHTML = routePickRowsHTML(entries);
-  }
-  function pickEntry(en) {
-    if (sink) {   // v1.4.5 Bike-/Roller-Dialog: Treffer direkt ins Feld uebernehmen
-      if (en && en.lat != null)
-        sink({ label: en.label, name: en.name, sn: en.sn || null, lat: en.lat, lon: en.lon });
-      else
-        setLocNote("Dieser Treffer hat keine Koordinaten.");
-      routePickRefreshFn = null;
-      wrap.remove();
-      return;
-    }
-    const f = (en.key && String(en.key).indexOf("addr:") === 0) ? favByKey(en.key) : null;
-    const coordFav = f ? parseLocText(f.label || "") : null;   // Koordinaten-Favorit (GPS, Koordinatetext)?
-    routeSel[which] = { label: en.label, kind: en.kkind, key: en.key || null, name: en.name,
-      sn: en.sn || null, lat: en.lat, lon: en.lon, lid: null, locType: null };
-    const sel = routeSel[which];
-    routeAbg[which] = null;
-    if (f && f.nahsh && !coordFav) {
-      // Abgleich steht im Favorit: NAH.SH-Adresse direkt übernehmen (einmal gemacht)
-      sel.lid = f.nahsh.lid; sel.locType = f.nahsh.type || "A"; sel.nahshName = f.nahsh.name;
-      routeAbg[which] = { sel: sel, loading: false, cands: [{ name: f.nahsh.name, lid: f.nahsh.lid,
-        type: f.nahsh.type || "A", d: 0, kind: "loc" }], chosen: 0, err: "", note: "(aus Favorit)" };
-    } else if (coordFav) {
-      // Koordinaten-Favorit: NAH.SH-kompatible Koordinaten-lid, kein LocMatch-Raten
-      sel.lid = coordLid(f.name, sel.lat, sel.lon); sel.locType = "A"; sel.nahshName = "Koordinaten";
-      routeAbg[which] = { sel: sel, loading: false, cands: [{ name: "Koordinaten " +
-        sel.lat.toFixed(5) + ", " + sel.lon.toFixed(5), lid: sel.lid, type: "A", d: 0, kind: "coord" }],
-        chosen: 0, err: "", note: "(Koordinaten, nah.sh-kompatibel)" };
-    } else if (en.nahsh && !en.key) {
-      // Treffer aus der einheitlichen Adresssuche: NAH.SH-Eintrag kommt gleich mit;
-      // bei größeren Koordinatenabständen steht der ⚠-Hinweis direkt am Treffer
-      sel.lid = en.nahsh.lid; sel.locType = en.nahsh.type || "A"; sel.nahshName = en.nahsh.name;
-      routeAbg[which] = { sel: sel, loading: false,
-        cands: [{ name: en.nahsh.name, lid: en.nahsh.lid, type: en.nahsh.type || "A", kind: "loc",
-          lat: en.nahsh.lat, lon: en.nahsh.lon, d: 0 }],
-        chosen: 0, err: "",
-        note: (en.dPair != null && en.dPair > 100)
-          ? "(aus Adresssuche · ⚠ " + formatDist(en.dPair) + " Koordinatenabstand OSM ↔ NAH.SH)"
-          : "(aus Adresssuche, beide Kataloge)" };
-    }
-    routeBump(en.key);
-    // Angekickte Haltestelle zusätzlich als Stationsreiter öffnen (im Hintergrund,
-    // dedupliziert): So lassen sich über den Routen-Dialog, auch mehrfach und über
-    // neue Dialog-Aufrufe hinweg, mehrere Stationsreiter parallel öffnen.
-    if (en.sn && stops.some(s => s.shortName === en.sn) && !tabs.some(t => t.sn === en.sn)) {
-      tabs.push({ sn: en.sn, trips: [], activeTrip: -1, uid: newTabUid() });
-      renderTabs();
-      const opened = stops.find(s => s.shortName === en.sn);
-      setLocNote("🚏 „" + (opened && opened.name || en.sn) + "“ als eigenen Reiter geöffnet – Reiter oben antippen.");
-    }
-    routePickRefreshFn = null;
-    wrap.remove();
-    const d = document.getElementById("routeDlg");
-    if (d) d.innerHTML = routeDlgHTML();
-    else rtdUpdate();   // v1.6.12: Auswahl kam aus den Inline-Feldern oben im Route-Reiter – Reiter auffrischen
-    if (!sel.lid) routeAbgleich(which);   // Vorab-Abgleich mit sichtbaren Treffern unter dem Feld
-  }
-  if (kind === "addrfav" || kind === "stopfav") {
-    const renderFavs = () => {
-      const pos = sink ? sinkPos() : pickOrigin(which);   // eigene GPS-Position DIESES Feldes oder null (alphabetisch)
-      rows(routeFavList(kind === "addrfav" ? "addr" : "stop", pos).map(it => ({
-        label: it.label, sub: it.sub || "", kkind: it.kind, key: it.key, name: it.name, sn: it.sn || null,
-        lat: it.lat, lon: it.lon, star: "⭐ ",
-        distTxt: (pos && it.lat != null) ? formatDist(dist(pos, it)) : "" })));
-    };
-    renderFavs();
-    refreshList = renderFavs;
-    if (kind === "stopfav") {
-      // NAH.SH-Namen der Stationsfavoriten im Hintergrund nachziehen (LocMatch-Cache,
-      // 30-s-Guard wie beim Favoriten-Panel) – die Unterzeile erscheint dann sofort
-      const miss = favs.filter(sn => !isDB(sn) && !nahshLocCache[sn]);
-      if (miss.length && Date.now() - (openRoutePicker._nnTs || 0) > 30000) {
-        openRoutePicker._nnTs = Date.now();
-        miss.forEach(sn => {
-          const stop = stops.find(s => s.shortName === sn);
-          if (stop) nahshLocFor(stop).then(() => {
-            if (document.body.contains(wrap)) renderFavs();
-          }).catch(() => {});
-        });
-      }
-    }
-  } else if (kind === "stop") {
-    const input = wrap.querySelector("#routeQ");
-    const upd = () => {
-      const pos = sink ? sinkPos() : pickOrigin(which);   // eigene GPS-Position DIESES Feldes oder null (alphabetisch)
-      const ql = (input.value || "").trim().toLowerCase();
-      let ss = stops.filter(st => !ql || st.name.toLowerCase().includes(ql));
-      if (!ql && pos) ss = ss.slice().sort((a, b) => dist(pos, a) - dist(pos, b));
-      else if (!ql) ss = ss.slice().sort((a, b) => String(a.name).localeCompare(String(b.name), "de"));
-      else ss = ss.slice().sort((a, b) =>
-        (a.name.toLowerCase().startsWith(ql) ? 0 : 1) - (b.name.toLowerCase().startsWith(ql) ? 0 : 1) ||
-        (pos ? dist(pos, a) - dist(pos, b) : String(a.name).localeCompare(String(b.name), "de")));
-      rows(ss.slice(0, 8).map(st => ({ label: st.name, kkind: "stop", key: null, name: st.name,
-        sn: st.shortName, lat: st.lat, lon: st.lon,
-        distTxt: (pos && st.lat != null) ? formatDist(dist(pos, st)) : "" })));
-    };
-    input.addEventListener("input", upd);
-    upd();
-    refreshList = upd;
-  } else {   // addr: Favoriten-Treffer + Nominatim
-    const input = wrap.querySelector("#routeQ");
-    const upd = async () => {
-      const qv = (input.value || "").trim();
-      if (qv.length < 3) {
-        cur = [];
-        listEl().innerHTML = '<div class="rtrow"><span class="rtname" style="color:#94a3b8">Mindestens 3 Zeichen eingeben …</span></div>';
-        return;
-      }
-      listEl().innerHTML = '<div class="rtrow"><span class="rtname" style="color:#94a3b8">Suche …</span></div>';
-      const words = qv.toLowerCase().split(/\s+/).filter(Boolean);
-      const pos = sink ? sinkPos() : pickOrigin(which);   // GPS-Sortierung dieses Feldes: Treffer nach Entfernung
-      let found = addrFavs
-        .filter(f => words.every(w => (f.name || "").toLowerCase().includes(w) || (f.label || "").toLowerCase().includes(w)))
-        .map(f => ({ label: f.name, sub: (f.label && f.label !== f.name) ? f.label : "",
-          kkind: "addr", key: "addr:" + f.name,
-          name: f.label || f.name, lat: f.lat, lon: f.lon, star: "⭐ ",
-          distTxt: (pos && f.lat != null) ? formatDist(dist(pos, f)) : "" }));
-      found.sort((a, b) => pos ? dist(pos, a) - dist(pos, b) : String(a.label).localeCompare(String(b.label), "de"));
-      try {
-        const u = await unifiedAddrSearch(qv);   // OSM + NAH.SH, gemergte Treffer
-        if (!u || (input.value || "").trim() !== qv) return;   // Eingabe inzwischen geändert
-        found = found.concat(u.list.map(e => ({
-          label: e.label, kkind: "addr", key: null, name: e.label,
-          lat: e.lat, lon: e.lon, nahsh: e.nahsh || null, src: e.src, dPair: e.dPair,
-          sub: addrSrcBadge(e) })));
-      } catch (e) {}
-      if ((input.value || "").trim() === qv) rows(found);   // nur bei noch aktuellem Text
-    };
-    input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(upd, 700); });   // NAH.SH-Gate: Abstand zwischen Anfragen
-    listEl().innerHTML = '<div class="rtrow"><span class="rtname" style="color:#94a3b8">Adresse eingeben – gespeicherte Favoriten erscheinen zuerst.</span></div>';
-  }
-  routePickRefreshFn = () => {   // GPS-Update: Chip-Zustand + Liste des offenen Dialogs nachziehen
-    if (!document.body.contains(wrap)) return;
-    const chip = wrap.querySelector("[data-rpickgps]");
-    if (chip) {
-      chip.className = "achip rtgps" + gpsBtnCls(routePickGpsState(which));
-      chip.title = routePickGpsTitle(which);
-    }
-    refreshList();
-  };
-  wrap.addEventListener("click", e => {
-    if (e.target === wrap || e.target.closest(".acancel")) { routePickRefreshFn = null; wrap.remove(); return; }
-    const rpChip = e.target.closest("[data-rpickgps]");
-    if (rpChip) { routePickGpsClick(rpChip.dataset.rpickgps); return; }
-    const row = e.target.closest("[data-rt]");
-    if (row) { const en = cur[Number(row.dataset.rt)]; if (en) pickEntry(en); }
-  });
-  document.body.appendChild(wrap);
-}
-
-// ---------- App-Feature-Handshake: Seite meldet, welche App-Funktionen sie nutzt ----------
-// Die App liest denselben Katalog aus dem <!-- CSLK-BRIDGE: … -->-Marker im <head> und
-// warnt beim „Web-Version übernehmen“, wenn die SEITE neuere App-Funktionen braucht,
-// als diese APK kennt. Umgekehrt prüft die Seite hier zur Laufzeit, ob die APP
-// alles mitbringt, und meldet fehlende Funktionen (einmal pro Seiten-Version).
-const CSLK_BRIDGE = [
-  // [Bruecken-Funktion, Label, minimaler versionCode, App-Version der Einfuehrung].
-  // versionCode/App-Version = die APK, die die Funktion EINGEFUEHRT hat (Android-
-  // Chronik des Repos). Die Warnung nennt sie namentlich, damit klar ist, welche
-  // APK-Version mindestens noetig ist.
-  ["vibrate", "Vibration", 3, "1.0.3"],
-  ["vibrateLong", "Vibrations-Failsafe", 24, "1.1.0"],
-  ["setAlarm", "native Zeit-Wecker", 3, "1.0.3"],
-  ["cancelAlarm", "Wecker abbrechen", 3, "1.0.3"],
-  ["ringingAlarms", "Läut-Übernahme", 9, "1.0.9"],
-  ["syncAlarms", "Wecker-Benachrichtigung", 12, "1.0.12"],
-  ["notify", "System-Hinweise", 19, "1.0.19"],
-  ["cancelNotify", "Hinweise löschen", 19, "1.0.19"],
-  ["hasNotifPerm", "Benachrichtigungs-Freigabe", 19, "1.0.19"],
-  ["requestNotifPerm", "Benachrichtigungs-Freigabe", 19, "1.0.19"],
-  ["syncGeofences", "Geofence-Wecker", 15, "1.0.15"],
-  ["pendingGeofenceEvents", "Geofence-Übernahme", 15, "1.0.15"],
-  ["openMenu", "App-Menü-Knopf", 27, "1.1.3"],
-  ["checkWebUpdate", "Update-Knopf (Web-Version suchen)", 28, "1.1.4"],
-  ["appVersion", "App-Versionsanzeige", 28, "1.1.4"],
-  ["alarmActions", "Wecker-Knöpfe in der Benachrichtigung", 30, "1.1.6"]
-];
-// Was DIESE Web-Version mindestens an App verlangt (hoechste Einzel-Anforderung
-// des Katalogs) und was sie EMPFEHLT (zuverlaessiges Hintergrund-Geofencing):
-const APP_MIN_NEEDED = 30, APP_MIN_VER_NEEDED = "1.1.6";
-const APP_RECOMM_VC = 63, APP_RECOMM_VER = "1.2.17";
-function pageVersion() {
-  try { return (document.querySelector(".verline").textContent.match(/Version (\d+\.\d+\.\d+)/) || [])[1] || ""; }
-  catch (e) { return ""; }
-}
-// versionCode der installierten App aus dem appVersion()-String "1.2.32 (78)";
-// null, wenn die Bruecke appVersion nicht anbietet (App aelter als v1.1.4)
-// oder sich der String nicht lesen laesst.
-function appVcOf() {
-  if (!window.KvgNative || typeof window.KvgNative.appVersion !== "function") return null;
+// ---------- 🚲? Umstieg aufs Leihfahrrad an beliebigen Punkten (v1.3.17) ----------
+// Datenbasis: Donkey Republic / SprottenFlotte, oeffentliche GBFS-3.0-Feeds
+// (donkey_kiel + donkey_kielsmile + donkey_schleswig). Die Feeds selbst senden
+// keine CORS-Header, deshalb laeuft alles ueber den Mini-Proxy donkeyproxy.php
+// (Web: im selben Verzeichnis wie die Seite; Android-App: Seite laeuft ueber
+// file://, deshalb dort die feste Produktiv-URL, siehe DONKEY_BASE; 60-Sekunden-
+// Cache). Scooter-Anbieter
+// (Dott, Bolt, Voi) ziehen spaeter in denselben Dialog, sobald sie API-Zugänge
+// bereitstellen; die Funktionen hier sind bewusst Anbieter-neutral gebaut.
+// openBikeDlg(which, ctx): which = "h" (GPS-naechste Station als Start) oder
+// Abschnitts-Nummer (Anastation als Start). ctx optional: { anchor, ents, dest,
+// title } ueberschreibt Start-Vorauswahl, Stationsliste (etwa die Halte eines
+// Fahrtverlaufs im Stationsreiter), Ziel-Vorauswahl und Dialog-Titel; so kann
+// der Dialog auch ausserhalb des Route-Reiters laufen (Adressfeld, Stationsreiter).
+const DONKEY_PROXY = "donkeyproxy.php";
+// In der Android-App laeuft die Seite ueber file://; dort wuerde die relative
+// Proxy-URL ins Leere laufen. Im file-Kontext kommt deshalb die feste
+// Produktiv-URL zum Zug (der Proxy sendet ACAO *, die Abfrage der App kommt
+// also mit Origin null durch); im Web (https) bleibt alles wie bisher relativ.
+const DONKEY_BASE = (location && location.protocol === "file:") ? "https://pixcaelium.timo-damm.de/apps/citysurfers/" : "";
+const DONKEY_TTL_MS = 60000;
+// Strassenadresse zu einer Station: Photon-Rueckwaerts-Suche, 30 Tage lokal gecacht
+// (die GBFS-Felder address/post_code des Anbieters sind im Kiel-Feed leer; sobald
+// der Proxy sie liefert, hat der Stations-Datensatz ad/pc und gewinnt vorab).
+const BK_ADDR_TTL = 30 * 864e5;
+let bkAddrCache = {};
+try { bkAddrCache = JSON.parse(localStorage.getItem("bk-addr") || "{}") || {}; } catch (e) { bkAddrCache = {}; }
+async function bkAddr(lat, lon) {
+  const k = Number(lat).toFixed(5) + "," + Number(lon).toFixed(5);
+  const c = bkAddrCache[k];
+  if (c && Date.now() - c.ts < BK_ADDR_TTL) return c.a;
   try {
-    const m = /\((\d+)\)/.exec(window.KvgNative.appVersion() || "");
-    return m ? Number(m[1]) : null;
+    const res = await apiFetch("nom", PHOTON_REV + "lon=" + Number(lon) + "&lat=" + Number(lat) + "&limit=1");
+    if (!res.ok) return c ? c.a : "";
+    const data = await res.json();
+    const pr = (data.features && data.features[0] && data.features[0].properties) || null;
+    let a = "";
+    if (pr) {
+      const street = pr.street ? pr.street + (pr.housenumber ? " " + pr.housenumber : "") : (pr.name || "");
+      const city = [pr.postcode, pr.city].filter(Boolean).join(" ");
+      a = [street, city].filter(Boolean).join(", ");
+    }
+    bkAddrCache[k] = { a: a, ts: Date.now() };
+    if (a) { try { localStorage.setItem("bk-addr", JSON.stringify(bkAddrCache)); } catch (e2) {} }
+    return a;
+  } catch (e) { return c ? c.a : ""; }
+}
+const BIKE_ROW_N = 6;
+// 4-Punkte-Leihfahrrad-Route (Start -> Abholrad -> Rueckgabestation -> Ziel), v1.4.4:
+// Radtempo per Timos Vorgabe (E-Bike 22, Standardrad 17 km/h), je Ausleihe und
+// Rueckgabe +2 Minuten; Rueckgabe-Stationen im Ziel: die 5 naechsten (v1.6.8).
+const DONKEY_EBIKE_KMH = 22;
+const DONKEY_BIKE_KMH = 17;
+const DONKEY_HANDLE_MIN = 2;
+const BK_DROP_N = 5;   // v1.6.8: Punkt 3 zeigt standardmaessig die 5 naechsten Rueckgabe-Stationen (Suche findet alle)
+const BIKE_ROUTER = "https://routing.openstreetmap.de/routed-bike/route/v1/driving/";
+function donkeyKmh(t) { return t === "ebike" ? DONKEY_EBIKE_KMH : DONKEY_BIKE_KMH; }
+function kmMin(m, kmh) { return (m == null || !kmh) ? null : Math.ceil(m / (kmh * 1000 / 60)); }
+let donkeyCache = { ts: 0, d: null };
+// Absolute URL des Proxys (fuer fetch und uMaps dataUrl-Variante)
+function donkeyProxyURL(geojson) {
+  const u = DONKEY_BASE + DONKEY_PROXY + (geojson ? "?geojson=1" : "");
+  try { return new URL(u, location.href).href; } catch (e) { return u; }
+}
+async function donkeyData(force) {
+  if (!force && donkeyCache.d && Date.now() - donkeyCache.ts < DONKEY_TTL_MS) return donkeyCache.d;
+  try {
+    const res = await apiFetch("don", donkeyProxyURL(false) + "?t=" + Date.now(), { cache: "no-store" });
+    if (!res.ok) return null;
+    const d = await res.json();
+    if (!d || !Array.isArray(d.v) || !Array.isArray(d.s)) return null;
+    donkeyCache = { ts: Date.now(), d: d };
+    (d.v || []).forEach(x => { if (x) x.fu = bikeFuPct(x.fu); });   // v1.4.6: Bruch 0..1 -> Prozent
+    return d;
   } catch (e) { return null; }
 }
-function appCompatMiss() {
-  const miss = CSLK_BRIDGE.filter(p => typeof window.KvgNative[p[0]] !== "function");
-  const vc = appVcOf();
-  // "alarmActions" ist KEINE Bruecken-Methode, sondern ein Benachrichtigungs-
-  // Feature der App (Wecker-Knöpfe, automatisch seit v1.1.6): Die reine
-  // Funktionspruefung wuerde es auf JEDER App als fehlend melden. Bewertet wird
-  // es deshalb per App-Version - das beendet die falsche Warnung.
-  const i = miss.findIndex(p => p[0] === "alarmActions");
-  if (i >= 0 && vc != null && vc >= 30) miss.splice(i, 1);
-  return { miss: miss, vc: vc };
-}
-(function checkAppFeatures() {
-  if (!window.KvgNative) return;   // im Browser: nichts zu melden
-  const miss = appCompatMiss().miss;
-  if (!miss.length) return;
-  const sig = pageVersion() + ":" + miss.map(m => m[0]).join(",");
-  let last = "";
-  try { last = localStorage.getItem("kvg-appwarn") || ""; } catch (e) {}
-  if (last === sig) return;   // nur einmal pro Version/Fehlstand melden
-  try { localStorage.setItem("kvg-appwarn", sig); } catch (e) {}
-  setLocNote("⚠️ App-Update empfohlen: Diese Web-Version benötigt mindestens App v" + APP_MIN_VER_NEEDED +
-    " (versionCode " + APP_MIN_NEEDED + ") und nutzt App-Funktionen, die die installierte App noch nicht kennt: " +
-    miss.map(m => m[1] + " (seit App v" + m[3] + ", versionCode " + m[2] + ")").join(", ") +
-    ". Bitte cslk.apk aktualisieren und danach „Web-Version übernehmen“ wiederholen.");
-})();
+// Reine Auswahl der besten Leihraeder im Umkreis (offline testbar): nur freie,
+// nicht gesperrte Standardraeder und E-Bikes mit Koordinate; bevorzugt je
+// Haelfte Standard / E-Bike, sonst aufgefuellt; Rueckgabe nach Entfernung.
+function donkeyPick(veh, lat, lon, n) {
+  const N = n || BIKE_ROW_N, half = Math.ceil(N / 2);
+  const near = (veh || []).filter(v => v && v.lat != null && v.lon != null &&
+    (v.t === "bike" || v.t === "ebike") && !v.rs && !v.dis)
+    .map(v => ({ id: v.id, lat: v.lat, lon: v.lon, t: v.t,
+      fu: v.fu != null ? v.fu : null, rm: v.rm != null ? v.rm : null,
+      st: v.st != null ? v.st : null,
+      dl: v.dl != null ? v.dl : null,   // v1.4.13: offizieller Miet-Deeplink (dnky.bike) dieses Rads mitnehmen
 
-// ---------- Über-Sektion im Fuß: beim Aufklappen füllen (Version, Idee, App-Info, Update) ----------
-function fillAbout() {
-  const vl = document.querySelector(".verline").textContent;
-  const ver = pageVersion() || "?";
-  const build = (vl.match(/Build: ([\d.]+)/) || [])[1] || "?";
-  document.getElementById("aboutVer").textContent = "Version " + ver + " · Build: " + build +
-    (window.KvgNative ? " · läuft in der Android-App" : " · Web-Version im Browser");
-  const app = document.getElementById("aboutApp");
-  const upd = document.getElementById("aboutUpdate");
-  const appUpd = document.getElementById("aboutAppUpd");
-  const menu = document.getElementById("aboutMenu");
-  if (window.KvgNative) {
-    let av = "";
-    if (typeof window.KvgNative.appVersion === "function") {
-      try { av = window.KvgNative.appVersion(); } catch (e) {}
-    }
-    const cm = appCompatMiss();
-    // App- UND Service-Version (HTML-Seite = geladener Service) direkt nebeneinander,
-    const acLine = "App v" + (av || "?") + " / Service v" + ver;
-    if (cm.miss.length) {
-      app.textContent = acLine + " – ⚠️ App älter, als dieser Service benötigt: " +
-        cm.miss.map(m => m[1] + " (seit App v" + m[3] + ")").join(", ") +
-        " fehlen. Bitte cslk.apk aktualisieren (nötig: App v" + APP_MIN_VER_NEEDED +
-        " / versionCode " + APP_MIN_NEEDED + ", empfohlen: v" + APP_RECOMM_VER + ").";
-    } else {
-      app.textContent = acLine + " · App passt zu diesem Service (nötig mindestens App v" +
-        APP_MIN_VER_NEEDED + " / versionCode " + APP_MIN_NEEDED +
-        ", empfohlen v" + APP_RECOMM_VER + " wegen Hintergrund-Weckern; an der App-Brücke hat sich seit v1.2.17 nichts geändert).";
-    }
-    // "App Update suchen"-Knopf (grün, unterhalb des Service-Update-Knopfs): erscheint NUR,
-    // wenn der geladene Service eine neuere App-Datei verlangt;
-    // Klick = cslk.apk herunterladen (Installation danach auf dem Geraet).
-    appUpd.hidden = !cm.miss.length;
-    if (cm.miss.length) {
-      appUpd.title = "Der geladene Service v" + ver + " benötigt eine neuere App als installiert: cslk.apk herunterladen, installieren und die App danach neu starten.";
-      appUpd.onclick = () => { try { window.location.href = "cslk.apk"; } catch (e) {} };
-    }
-    if (typeof window.KvgNative.checkWebUpdate === "function") {
-      upd.hidden = false;
-      upd.disabled = false;
-      upd.textContent = "🔃 Service Update suchen";
-      upd.onclick = () => {
-        upd.disabled = true;
-        upd.textContent = "⏳ Suche läuft …";
-        nativeCall("checkWebUpdate", "https://pixcaelium.timo-damm.de/apps/citysurfers/cslk.html", pageVersion());
-        setTimeout(() => { upd.disabled = false; upd.textContent = "🔃 Service Update suchen"; }, 5000);
-      };
-    } else {
-      upd.hidden = true;
-      app.textContent = (app.textContent ? app.textContent + " " : "") +
-        "⬆ App-Update nötig: Der Update-Knopf braucht die neueste APK (cslk.apk).";
-    }
-    menu.hidden = !(typeof window.KvgNative.openMenu === "function");
-  } else {
-    app.textContent = "Es gibt eine Android-App: dieselbe Seite als rahmenlose Vollbild-App mit nativen Weckern (läuten bei ausgeschaltetem Display), Geofence-Erinnerungen, Vibration und System-Benachrichtigungen – cslk.apk im selben Verzeichnis wie diese Seite.";
-    upd.hidden = true;
-    appUpd.hidden = true;
-    menu.hidden = true;
+      n: v.n != null ? v.n : null,      // v1.4.16: Vorname des Rads (Donkey-Hub-API via Proxy), optional
+      dm: Math.round(dist({ lat: lat, lon: lon }, { lat: v.lat, lon: v.lon })) }));
+  near.sort((a, b) => a.dm - b.dm);
+  const typed = t => near.filter(v => v.t === t).slice(0, half);
+  const pre = typed("bike").concat(typed("ebike"));
+  const out = [], seen = new Set();
+  for (const v of pre.concat(near)) {
+    if (out.length >= N) break;
+    if (!seen.has(v.id)) { seen.add(v.id); out.push(v); }
   }
+  out.sort((a, b) => a.dm - b.dm);
+  return out;
 }
-document.getElementById("about").addEventListener("toggle", () => {
-  if (document.getElementById("about").open) fillAbout();
-});
-
-// ✕ im Adressfeld: Suchtext leeren; steht die aktive Adresse drin (oder ist das Feld
-// leer, obwohl eine aktiv ist), wird die Adresse abgewählt – zurück zu GPS.
-document.getElementById("addrClearBtn").addEventListener("click", () => {
-  const inField = addrSearch.value.trim();
-  if (!inField || (addrPos && inField === addrPos.label)) { clearAddr(); return; }
-  addrSearch.value = addrPos ? addrPos.label : "";   // nur Suchtext: aktive Adresse bleibt angemeldet
-  addrSearch._loc = null;
-  addrSug.hidden = true;
-  updateAddrClear();
-  setLocNote(addrPos ? "Suchtext geleert – Adresse bleibt angemeldet, ✕ erneut tippen zum Abwählen." : "Adressfeld geleert.");
-});
-
-// ✕ im Haltestellen-Suchfeld: Sichtbarkeit macht das CSS (immer sichtbar,
-// sobald Text drin steht – egal ob getippt oder programmatisch eingetragen);
-// hier laufen nur die GPS-Knopf-Farben mit. (Klick leert den Suchtext und
-// schließt bei aktiver Station deren Reiter – Verhalten unverändert.)
-function updateStopClear() {
-  updateGpsBtns();
+// Typ- und Akku-/Reichweiten-Text je Rad (fuer Zeile und uMap-Beschreibung)
+function donkeyBikeText(v, stationName) {
+  const ty = v.t === "ebike" ? "E-Bike" : "Standardrad";
+  let s = ty;
+  if (v.fu != null) s += " · Akku " + v.fu + " %";
+  if (v.rm != null) s += " · ca. " + Math.max(1, Math.round(v.rm / 1000)) + " km Reichweite";
+  if (stationName) s += " · " + stationName;
+  return s;
 }
-document.getElementById("stopClearBtn").addEventListener("click", () => {
-  // v1.6.30 (Timo): Das Suchfeld ist nur ein Suchfeld - es leert sich, ohne
-  // irgend einen Reiter zu schliessen. Reiter schliessen nur ueber ihr eigenes X.
-  search.value = "";
-  sugBox.hidden = true;
-  updateStopClear();
-  setLocNote("Suchfeld geleert – offene Reiter bleiben offen.");
-});
-
-// Taster-Zustand/-Beschriftung initialisieren; Beschriftungen im 15-s-Takt auffrischen
-renderBigToggles();
-renderBigBtns();
-renderAlarmInd();   // 🦉 der Statusleiste initial füllen (Zahl, Farbe, Geofences)
-renderFhInd();      // 🕊️ der Statusleiste initial füllen
-renderPkgInd();     // 🐿️ der Statusleiste initial füllen (v1.6.33)
-setInterval(renderBigBtns, 15000);   // Beschriftungen der Schnellknöpfe auffrischen
-
-// Farben der GPS-Knöpfe initial bewerten (grau = GPS aus, grün/gelb je gespeicherter Position)
-updateGpsBtns(true);
-
-
-
-</script>
-
-<div class="apkdl pagefoot">
-  📱 <strong>Android-App nachinstallieren bzw. aktualisieren:</strong>
-  <a href="cslk.apk" download="cslk.apk">cslk.apk herunterladen</a> –
-  dauerhaft erreichbar unter
-  <a href="https://pixcael
+// v1.4.11: Akkustand-Schwellenwerte als uMap-Markerfarbe (Timo-Vorgabe):
+// gruen ab 80 %, gelb ab 60 %, orange ab 40 %, rot darunter, ohne Wert dunkelblau.
+// uMap (3.8.1, am ausgerollten Bundle verifiziert) wertet beim data=-Import die
+// per-Feature-Optionen in properties._umap_options aus (iconClass, color,
+// iconUrl) und setzt die Farbe direkt als CSS-Hintergrund des Markers.
+const UMAP_BIKE_ICON = "https://umap.openstreetmap.fr/uploads/pictogram/bicycle-share.svg";
+const UMAP_STATION_ICON = "https://umap.openstreetmap.fr/uploads/pictogram/parking-bicycle.svg";
+function bikeFuColor(pct) {
+  if (pct == null) return { c: "MidnightBlue", e: "🔋" };
+  if (pct >= 80) return { c: "Green", e: "🟢" };
+  if (pct >= 60) return { c: "Yellow", e: "🟡" };
+  if (pct >= 40) return { c: "Orange", e: "🟴" };
+  return { c: "Red", e: "🔴" };
+}
+function bikeBikeUmOpt(v) {   // Leihrrad-Marker: Akkufarbe + Donkey-Fahrrad-Symbol
+  return { _umap_options: { iconClass: "Drop", color: bikeFuColor(bikeFuPct(v && v.fu)).c, iconUrl: UMAP_BIKE_ICON } };
+}
+// Akkustand robust lesen (v1.4.6): Donkey liefert current_fuel_percent als
+// Bruch 0..1 (GBFS schreibt eigentlich 0..100 vor, der Feed haelt sich nicht
+// daran). Der Proxy richtet das ab v1.4.6 auf; bikeFuPct haelt den Client
+// gegen beide Konventionen stabil. bikeShortId kuerzt die UUID auf die
+// Endziffern, dieselbe Kurz-ID steht im Pulldown und auf der uMap.
+function bikeFuPct(fu) {
+  if (fu == null) return null;
+  if (fu >= 0 && fu <= 1) return Math.round(fu * 100);
+  return Math.round(fu);
+}
+function bikeShortId(id) { return String(id || "").split("-").pop(); }
+// v1.6.8: Gruppierung der freien Raeader fuer die Punkt-2-Suchliste: Die Raeader
+// stehen unter ihrer Abhol-Station (Gruppen nach dem naechsten Rad sortiert),
+// Raeader ohne Stations-Bezug laufen in die Extra-Gruppe "frei abstellbar".
+// qq = Suchtext (klein geschrieben), byNm = auch nach Rad-Namen suchen
+// (Gimmick-Haken oder fixierte Station, dort filtert die Suche innerhalb der
+// Stations-Raeader). Stations-Treffer zeigen ALLE Raeader der Station,
+// Rad-Namen-Treffer nur die passenden Raeader, aber unter ihrer Station.
+function bkGroupBikes(bikes, findStn, qq, byNm) {
+  const free = [], grp = new Map();
+  const nmOf = v => String((v && v.n) ? v.n : (v && v.t === "ebike" ? "E-Bike" : "Standardrad")).toLowerCase();
+  (bikes || []).forEach(v => {
+    if (!v) return;
+    const stn = v.st != null ? findStn(v.st) : null;
+    if (qq) {
+      const stnHit = !!(stn && String(stn.name || "").toLowerCase().includes(qq));
+      const radHit = !!(byNm && nmOf(v).includes(qq));
+      if (!stnHit && !radHit) return;
+    }
+    if (stn) { if (!grp.has(v.st)) grp.set(v.st, []); grp.get(v.st).push(v); }
+    else free.push(v);
+  });
+  const groups = [];
+  grp.forEach((arr, sid) => {
+    arr.sort((a, b) => a.t === b.t
+      ? (a.t === "ebike" ? (b.fu || 0) - (a.fu || 0)
+        : String(a.n || "").localeCompare(String(b.n || "")))
+      : (a.t === "ebike" ? -1 : 1));
+    groups.push({ stn: findStn(sid), st: sid, bikes: arr, dm: arr[0].dm });
+  });
+  groups.sort((a, b) => a.dm - b.dm);
+  free.sort((a, b) => a.dm - b.dm);
+  return { groups: groups, free: free };
+}
+// v1.4.16: Donkey vergibt jedem Rad einen Namen ("Frieda", "E-bike Fischi", ...).
+// Der GBFS-Feed kennt sie nicht; donkeyproxy.php laedt sie seit v1.4.16 ueber die
+// Donkey-Hub-API nach und liefert sie als Feld n mit (deshalb optional, aeltere
+// Proxy-Staende und frisch ausgeliehene Rader haben kein n). bikeNiceName ist der
+// reine Name, bikeNameLabel die Anzeige mit Kurz-ID zum Abgleich mit Pulldown/uMap.
+function bikeNiceName(v) {
+  const n = v && v.n;
+  return (typeof n === "string" && n.trim()) ? n.trim() : null;
+}
+// v1.6.9: Anzeige-Name OHNE Kurz-ID im Klartext (die IDs bleiben nur für den
+// uMap-Abgleich in Rad-Info und Karten-Markern); ohne Vornamen der Typ.
+function bikeNiceLabel(v) {
+  return bikeNiceName(v) || ((v && v.t === "ebike") ? "E-Bike" : "Standardrad");
+}
+function bikeNameLabel(v) {
+  const sid = bikeShortId(v && v.id);
+  const nm = bikeNiceName(v);
+  return nm ? nm + " (#" + sid + ")" : "Rad #" + sid;
+}
+// Routing (v1.4.11): Google Maps ist DIE Routing-Verbindung und fuegt bis zu
+// 4 Punkte (Start + bis zu 3 Ziele) als echte Route weiter; geo: uebergibt
+// EINEN Punkt ans Handy, wo Android die installierten Karten-Apps zur
+// Auswahl stellt (geo: ist herstellerneutral und fasst bewusst nur einen
+// Punkt, einen App-uebergreifenden Standard fuer Mehrfach-Routen gibt es
+// nicht). Beides sitzt seit v1.4.11 hinter einem 🧭-Knopf je Zeile, der das
+// Menue mit den Optionen des jeweiligen Falls aufklappt; die Chip-Reihe
+// OSM/OsmAnd/Organic entfaellt (Organic Maps interpretierte die Punkte
+// zudem teils falsch, siehe v1.4.11-Merker).
+function rtLL(p) { return Number(p.lat).toFixed(6) + "," + Number(p.lon).toFixed(6); }
+function googleDirURL(pts, mode) {
+  const last = pts[pts.length - 1];
+  let u = "https://www.google.com/maps/dir/?api=1&origin=" + rtLL(pts[0]) +
+    "&destination=" + rtLL(last) + "&travelmode=" + (mode === "bike" ? "bicycling" : "walking");
+  const wps = pts.slice(1, -1).map(rtLL);
+  if (wps.length) u += "&waypoints=" + encodeURIComponent(wps.join("|"));
+  return u;
+}
+function geoTargetURL(to, label) {
+  const ll = rtLL(to);
+  return "geo:" + ll + "?q=" + ll + (label ? "(" + encodeURIComponent(label) + ")" : "");
+}
+function rtChip(href, label, ttl) {
+  return '<a class="achip" target="_blank" rel="noopener" href="' + href +
+    '" title="' + escapeHtml(ttl) + '">' + label + "</a>";
+}
+// v1.4.16: Offizieller Miet-Deeplink des Rads (Feld dl aus dem Donkey-GBFS-Feed,
+// dnky.bike/bike?bike_id=...): Auf dem Handy oeffnet er die Donkey-App direkt bei
+// diesem Rad (Ausleihe und Bezahlung laufen dort). Ohne installierte App landet man
+// nachweislich auf der Download-Seite von Donkey (nicht, wie frueher angenommen,
+// auf einer allgemeinen Donkey-Webseite). Dargestellt als kleines Esel-Symbol im
+// Inline-Stil .dnk direkt hinter dem Rad, ohne eigene Chip-Zeile; Geraete ohne das
+// Esel-Emoji (Unicode 15) bekommen automatisch das Fallback 📲, geprueft per Canvas.
+let _donkeySymCache = null;
+function donkeySym() {
+  if (_donkeySymCache) return _donkeySymCache;
+  let ok = false;
+  try {
+    const cv = document.createElement("canvas");
+    const x = cv.getContext && cv.getContext("2d");
+    if (x) {
+      x.textBaseline = "top";
+      x.font = "16px sans-serif";
+      x.fillText("\u{1FACF}", 0, 0);
+      const px = x.getImageData(0, 0, 24, 24).data;
+      for (let i = 3; i < px.length; i += 4)
+        if (px[i] > 8) { ok = true; break; }   // sichtbare Pixelfarbe: Emoji wurde gezeichnet
+    }
+  } catch (e) { ok = true; }
+  _donkeySymCache = ok ? "\u{1FACF}" : "\u{1F4F1}";
+  return _donkeySymCache;
+}
+function donkeyDlChip(v) {
+  const dl = v && v.dl;
+  if (!dl) return "";
+  return '<a class="dnk" target="_blank" rel="noopener" href="' + escapeHtml(dl) +
+    '" title="Donkey-App bei diesem Rad oeffnen: Auf dem Handy startet der Link die Donkey-App direkt beim Rad (Ausleihe und Bezahlung laufen dort); ohne installierte App die Download-Seite von Donkey">' +
+    donkeySym() + "</a>";
+}
+let rtMenuSeq = 0;   // v1.4.11: laufende Nummer fuer eindeutige Menue-IDs je Render-Durchlauf
+// v1.4.11: Routing hinter EINEM 🧭-Symbol je Zeile statt einer Chip-Reihe: Der
+// Knopf klappt das Menue auf, die Eintraege sind gewoehnliche Links (Google,
+// geo:) und brauchen deshalb keinen eigenen Klick-Handler.
+function rtMenuHTML(id, items) {
+  if (!items || !items.length) return "";
+  let h = ' <button class="achip" data-rtmenubtn="' + id +
+    '" title="Routing-Optionen aufklappen: Google-Route und Ziel-Übergabe ans Handy">🧭</button>' +
+    '<span class="rtmenudd" id="rtmenu-' + id + '" style="display:none;flex-direction:column;gap:4px;margin:4px 0 2px;width:100%">';
+  items.forEach(it => {
+    h += '<a class="achip" target="_blank" rel="noopener" href="' + it.href +
+      '" title="' + escapeHtml(it.title || it.label) + '">' + it.label + "</a>";
+  });
+  return h + "</span>";
+}
+function rtAppChipsHTML(pts, mode, withOsm) {   // v1.4.11: gibt jetzt EIN 🧭-Menue statt der Chip-Reihe aus
+  if (!pts || pts.length < 2 || pts.some(x => !x || x.lat == null)) return "";
+  const last = pts[pts.length - 1];
+  return rtMenuHTML("bk" + (++rtMenuSeq), [
+    { href: googleDirURL(pts, mode), label: "Google Maps: Route",
+      title: "Route in Google Maps öffnen (installierte App oder Web" +
+        (pts.length > 2 ? ", alle " + pts.length + " Punkte als Zwischenstopps" : "") + ")" },
+    { href: geoTargetURL(last, last.name || "Ziel des Beins"), label: "📱 Ziel ans Handy",
+      title: "Ziel als geo:-Link ans Handy übergeben: Android stellt die installierten Karten-Apps zur Auswahl, die gewählte App baut die Route selbst (geo: fasst genau einen Punkt)" }
+  ]);
+}
+function bikeFeature(lat, lon, name, desc, opt) {   // opt (v1.4.11): per-Feature-uMap-Optionen (_umap_options)
+  return { type: "Feature",
+    geometry: { type: "Point", coordinates: [Number(lon), Number(lat)] },
+    properties: Object.assign({ name: String(name), description: String(desc || "") }, opt || {}) };
+}
+// v1.4.11: eigene GPS-Position als 📍-Marker mit auf jede clientseitige uMap-
+// Karte (bikeUmapURL haengt sie selbst an). Die dataUrl-Variante (alle Räder +
+// Stationen) laedt uMap serverseitig, dort kann die Position nicht mit rein.
+function bikeUmapGPSFeat(freshPos) {   // v1.4.12: freshPos = momentan frisch abgefragte Position, ohne Parameter gilt die Live-Position
+  const p = (freshPos && freshPos.lat != null) ? freshPos : livePos();
+  if (!(p && p.lat != null)) return null;
+  return bikeFeature(p.lat, p.lon, "📍 Meine GPS-Position", "Eigene Position (Live)",
+    { _umap_options: { iconClass: "Drop", color: "Blue" } });
+}
+// uMap mit Direkt-GeoJSON: gewaehltes Rad als Stern, die anderen dazu, plus
+// Rueckgabe-Stationen um das Ziel; Karte auf ALLE Punkte gezoomt (v1.4.7:
+// Zoom und Zentrum aus der Bounding-Box aller Marker, nicht mehr fix 15).
+// Wichtig: data=/dataFormat= importiert uMap nur im Erstell-Modus, also /map/new/.
+// uMap dekodiert data= ZWEIMAL (URLSearchParams.get plus decodeURIComponent):
+// Ein Prozent im GeoJSON (z.B. "Akku 42 %") wirft dann beim zweiten Dekodieren
+// einen URIError, der Import bricht still ab und die Karte bleibt ohne Symbole.
+// Deshalb wird %25 im encodierten Payload zu %2525 verdoppelt: nach uMaps
+// Doppel-Dekodieren steht das Prozent wieder korrekt im JSON (faellt uMap auf
+// einmaliges Dekodieren zurueck, kommt ein harmloses %25 im Text an).
+function bikeUmapDataParam(s) { return encodeURIComponent(s).replace(/%25/g, "%2525"); }
+function bikeUmapURL(features, center, freshPos) {   // v1.4.12: freshPos für den 📍-Marker (frisch abgefragt)
+  const feats = (features || []).slice();
+  const gfeat = bikeUmapGPSFeat(freshPos);   // v1.4.11: 📍 eigene Position mit auf der Karte
+  if (gfeat) feats.push(gfeat);
+  const gj = JSON.stringify({ type: "FeatureCollection", features: feats });
+  let u = "https://umap.openstreetmap.fr/de/map/new/?data=" + bikeUmapDataParam(gj) + "&dataFormat=geojson";
+  // v1.4.7: Zoom so, dass die aeussersten Punkte (Start bis Ziel, bis zu 4
+  // Punkte) gemeinsam auf die Karte passen. Web-Mercator, angenommene nutzbare
+  // Handy-Karte ~340x480 px zu 82 % gefuellt; Einzelpunkt faellt auf Zoom 15.
+  /
