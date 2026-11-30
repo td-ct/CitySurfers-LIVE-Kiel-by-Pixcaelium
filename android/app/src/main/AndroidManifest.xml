@@ -11,6 +11,15 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
 
+    <!-- v1.6.79: Package-Sichtbarkeit (Android 11+): Die Leihroller-Deep-Links
+         (intent:// mit package=) adressieren die Apps Voi, Dott und Bolt; ohne
+         diese Meldung darf die eigene App deren Aktivitaeten nicht sehen. -->
+    <queries>
+        <package android:name="io.voiapp.voi" />
+        <package android:name="com.ridedott.rider" />
+        <package android:name="ee.mtakso.client" />
+    </queries>
+
     <application
         android:label="${appLabel}"
         android:icon="@drawable/ic_launcher"

@@ -98,7 +98,24 @@ class MainActivity : Activity() {
                     // im Unter-Reiter einer gewaehlten Verbindung) an das System
                     // reichen: Android oeffnet die App, ohne installierte App
                     // greift der im Link hinterlegte Play-Store-Fallback.
-                    try { startActivity(Intent(Intent.ACTION_VIEW, u)); true } catch (e: Exception) { false }
+                    // v1.6.79 (Timo-Befund 30.11.2026): intent://-Links waren in
+                    // der APK wirkungslos, weil ein schlichter ACTION_VIEW-Start
+                    // die #Intent;...;end-Syntax nicht versteht. Geparst wird die
+                    // URI jetzt offiziell mit Intent.parseUri(URI_INTENT_SCHEME);
+                    // schlaegt das Starten fehl, oeffnet der im Link hinterlegte
+                    // browser_fallback_url (Play-Store-Seite des Anbieters).
+                    try {
+                        val i = Intent.parseUri(u.toString(), Intent.URI_INTENT_SCHEME)
+                        try {
+                            startActivity(i)
+                        } catch (e: Exception) {
+                            val fb = Regex("S\\.browser_fallback_url=([^;]*)")
+                                .find(u.toString())?.groupValues?.get(1)
+                                ?.let { android.net.Uri.decode(it) }
+                            if (fb != null) startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(fb)))
+                        }
+                        true
+                    } catch (e: Exception) { false }
                 } else if (u.scheme == "geo" || u.scheme == "om" || u.scheme == "organicmaps" ||
                     u.scheme == "osmand" || u.scheme == "ge0") {
                     // v1.4.6: Karten-/Navigations-Links des Leihfahrrad-Dialogs
