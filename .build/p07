@@ -1,0 +1,1651 @@
+j.prodX] || {};
+    if ((prod.cls || 0) >= 32) continue;   // nur Schienenverkehr (Zug/Schienenersatz)
+    const st = j.stbStop || {};
+    const t = st.dTimeR || st.dTimeS;
+    if (!t) continue;
+    const rawName = String(prod.name || "").trim();
+    // Datenpseudonym "de:NAHSH" entfernen, auch mitten im Namen (z.B. "SEVde:NA" -> "SEV")
+    const deIdx = rawName.indexOf("de:");
+    const cleanName = deIdx > 0 ? rawName.slice(0, deIdx).trim() : (deIdx === 0 ? "" : rawName);
+    const isPseudo = !cleanName;
+    const line = cleanName
+      || String((prod.prodCtx && prod.prodCtx.catOutS) || prod.addId || "DB").trim();
+    // Doppelungen vermeiden:
+    // a) gleiche Fahrt-ID (jid) nur einmal (SEV-Schleifen: mehrfache Durchgänge pro Tageslauf)
+    // b) gleiche Fahrt kommt teils als ZWEI Produkte mit verschiedenen jids
+    //    (z.B. "RB73" und SEV-Ersatz "de:NAHSH") mit identischer Zeit+Ziel ->
+    //    nur den Eintrag mit dem konkreten Liniennamen behalten.
+    const dkey = (j.dirTxt || "") + "|" + (st.dTimeS || "");
+    const prev = seenDep.get(dkey);
+    if (seenJid.has(j.jid)) continue;
+    const entry = {
+      tripId: j.jid,
+      line: line || "DB",
+      direction: j.dirTxt || "",
+      cls: prod.cls,   // v1.6.60: Produkt-Klasse für den Verkehrsmittel-Filter
+      isPseudo,
+      plannedTime: dbHHMM(st.dTimeS),
+      actualTime: dbHHMM(st.dTimeR || st.dTimeS),
+      actualRelativeTime: dbRelMin(t) * 60,   // Sekunden ab jetzt (wie KVG-API)
+      status: st.dTimeR ? "PREDICTED" : "PLANNED",
+      alerts: []
+    };
+    if (prev !== undefined) {
+      if (deps[prev].isPseudo && !isPseudo) deps[prev] = entry;
+      continue;
+    }
+    seenJid.add(j.jid);
+    seenDep.set(dkey, deps.length);
+    deps.push(entry);
+    const plat = st.dPlatF || st.dPlatR;
+    if (plat) platforms[j.jid] = plat;
+  }
+  deps.sort((a, b) => a.actualRelativeTime - b.actualRelativeTime);
+  return { deps, platforms };
+}
+
+/* v1.5.0 REMDEP-START: Abfahrten der Fern-Stationen (Facelift-System).
+   Zuerst fragt der regionale Live-Dienst der Region (VBB: rest-Schnittstelle
+   v6.vbb.transport.rest, VVS: offizielle EFA XML_DM_REQUEST, DVB: offene
+   Web-API webapi.vvo-online.de). Scheitert er, liefert er nichts oder passt
+   seine Stations-Auflösung nicht (VBB/VVS koordinatenverifiziert, DVB
+   namentlich), springt der deutschlandweite Fallback über den NAH.SH-HAFAS
+   (StationBoard, Produkt-Maske 511 = Schiene und ÖPNV ohne Taxi) ein:
+   bundesweiter Fahrplan mit Echtzeit, soweit die HAFAS-Zentrale sie kennt. */
+function isoHHMM(ms) {   // Epochen-Millisekunden -> "HH:MM" (Gerätezeit, wie die gesamte App)
+  const d = new Date(ms);
+  return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+}
+async function rsDepsNahsh(m) {   // Fallback: NAH.SH-StationBoard unter der bekannten lid
+  const { date, time } = dbNow();
+  const res = await dbFetch([{ meth: "StationBoard",
+    req: { type: "DEP", stbLoc: { lid: m.lid }, date, time,
+      jnyFltrL: [{ type: "PROD", mode: "INC", value: "511" }], maxJny: 100 } }]);
+  const out = res.svcResL && res.svcResL[0] && res.svcResL[0].res;
+  if (!out || !out.jnyL) return null;
+  const prodL = (out.common && out.common.prodL) || [];
+  const deps = [], seen = new Set();
+  for (const j of out.jnyL) {
+    const prod = prodL[j.prodX] || {};
+    const st = j.stbStop || {};
+    const tS = st.dTimeS, tR = st.dTimeR;
+    if (!tS && !tR) continue;
+    if (seen.has(j.jid)) continue;
+    seen.add(j.jid);
+    const rawName = String(prod.name || "").trim();
+    const deIdx = rawName.indexOf("de:");
+    const cleanName = deIdx > 0 ? rawName.slice(0, deIdx).trim() : (deIdx === 0 ? "" : rawName);
+    const line = cleanName ||
+      String((prod.prodCtx && (prod.prodCtx.catOut || prod.prodCtx.catOutS)) || prod.addId || "").trim() || "Fahrt";
+    deps.push({
+      tripId: j.jid, line: line, direction: j.dirTxt || "",
+      cls: prod.cls,   // v1.6.60: HAFAS-Produkt-Klasse für den Verkehrsmittel-Filter (1/2/8 = Zug, 4 = Fernbus, 16+ = Bus & Tram & S-/U-Bahn)
+      plannedTime: dbHHMM(tS), actualTime: dbHHMM(tR || tS),
+      actualRelativeTime: dbRelMin(tR || tS) * 60,
+      status: (tR || st.dProgType === "PROGNOSED") ? "PREDICTED" : "PLANNED",   // PROGNOSED = Prognose ohne Echtzeit
+      // v1.6.45: Gleis/Kante normalisieren (HAFAS liefert teils Objekte mit txt,
+      // teils Strings; geplant dPlatF/dPltfS, Echtzeit dPlatR) - Echtzeit gewinnt
+      // fuer die Anzeige, damit Gleisaenderungen sofort sichtbar sind. Bisher stand
+      // der Rohwert drin, weshalb z.B. Hamburg Hbf gar keinen Steig zeigte.
+      alerts: [], plat: (function () {
+        const pfOf = pf => pf == null ? "" : String(pf.txt != null ? pf.txt : pf);
+        return pfOf(st.dPlatR) || pfOf(st.dPlatF) || pfOf(st.dPltfS) || pfOf(st.dPlatfS) || "";
+      })()
+    });
+  }
+  deps.sort((a, b) => a.actualRelativeTime - b.actualRelativeTime);
+  return deps.length ? deps : null;
+}
+async function rsResolveVBB(m) {   // VBB-Stop-ID über die rest-Schnittstelle, koordinatenverifiziert (bis 500 m)
+  if (m.rId) return m.rId;
+  const res = await apiFetch("vbb", "https://v6.vbb.transport.rest/locations?query=" +
+    encodeURIComponent(m.name) + "&results=8&fuzzy=true");
+  if (!res.ok) return null;
+  const locs = await res.json();
+  for (const l of (Array.isArray(locs) ? locs : [])) {
+    if (!l || l.type !== "stop" || !l.id) continue;
+    const la = (l.location && l.location.latitude) != null ? l.location.latitude : l.latitude;
+    const lo = (l.location && l.location.longitude) != null ? l.location.longitude : l.longitude;
+    if (la != null && lo != null && dist({ lat: la, lon: lo }, m) > 500) continue;
+    m.rId = String(l.id);
+    return m.rId;
+  }
+  return null;
+}
+async function rsDepsVBB(m) {   // Berlin/Brandenburg: plannedWhen/when/delay
+  const id = await rsResolveVBB(m);
+  if (!id) return null;
+  const res = await apiFetch("vbb", "https://v6.vbb.transport.rest/stops/" + encodeURIComponent(id) +
+    "/departures?results=40&duration=90&remarks=false");
+  if (!res.ok) return null;
+  const j = await res.json();
+  const now = Date.now();
+  const out = [];
+  for (const d of (j.departures || [])) {
+    if (!d || d.cancelled) continue;
+    const w = d.when || d.plannedWhen;
+    if (!w) continue;
+    const t = Date.parse(w), tP = Date.parse(d.plannedWhen || w);
+    if (!isFinite(t)) continue;
+    out.push({
+      tripId: String(d.tripId || d.id || ((d.line && d.line.name) || "vbb") + "|" + t),
+      line: String((d.line && d.line.name) || "").trim() || "Fahrt",
+      mode: (function () {   // v1.6.60: VBB-Produktklasse für den Verkehrsmittel-Filter
+        const p = d.line && d.line.product;
+        return p === "suburban" || p === "subway" || p === "tram" || p === "bus" || p === "ferry" ? "bus" :
+          (p ? "train" : null);   // regional, regionalExp, express, national(Express) = Zug
+      })(),
+      direction: String(d.direction || d.provenance || ""),
+      plannedTime: isoHHMM(tP), actualTime: isoHHMM(t),
+      actualRelativeTime: Math.round((t - now) / 1000),
+      status: (d.when != null && d.delay != null) ? "PREDICTED" : "PLANNED",
+      alerts: [], plat: String((d.stop && d.stop.platform) || d.platform || "")
+    });
+  }
+  out.sort((a, b) => a.actualRelativeTime - b.actualRelativeTime);
+  return out.length ? out : null;
+}
+async function rsResolveVVS(m) {   // VVS-Stop-ID über den offiziellen EFA-Stopfinder, koordinatenverifiziert (bis 600 m)
+  if (m.rId) return m.rId;
+  const res = await apiFetch("vvs", "https://www3.vvs.de/mngvvs/XML_STOPFINDER_REQUEST?SpEncId=0&language=de" +
+    "&outputFormat=rapidJSON&coordOutputFormat=EPSG:4326&type_sf=any&name_sf=" + encodeURIComponent(m.name));
+  if (!res.ok) return null;
+  const j = await res.json();
+  for (const l of (j.locations || [])) {
+    if (!l || !l.id) continue;
+    const la = l.lat != null ? l.lat : (Array.isArray(l.coord) ? l.coord[0] : null);
+    const lo = l.lon != null ? l.lon : (Array.isArray(l.coord) ? l.coord[1] : null);
+    if (la == null || lo == null) continue;
+    if (dist({ lat: la, lon: lo }, m) > 600) continue;
+    m.rId = String(l.id);
+    return m.rId;
+  }
+  return null;
+}
+async function rsDepsVVS(m) {   // Stuttgart-Region: EFA-DM mit Echtzeit (rapidJSON)
+  const id = await rsResolveVVS(m);
+  if (!id) return null;
+  const res = await apiFetch("vvs", "https://www3.vvs.de/mngvvs/XML_DM_REQUEST?SpEncId=0&language=de" +
+    "&coordOutputFormat=EPSG:4326&outputFormat=rapidJSON&version=10.2.10&mode=direct" +
+    "&type_dm=Stop&name_dm=" + encodeURIComponent(id) + "&omitDirection=1&useRealtime=1&limit=40");
+  if (!res.ok) return null;
+  const j = await res.json();
+  const now = Date.now();
+  const out = [];
+  for (const e of (j.departures || [])) {
+    if (!e || !e.servingLine) continue;
+    const tP = Date.parse(e.departureTimePlanned || "");
+    let t = NaN, hasRT = !!(e.isRealtimeControlled && e.departureTimeEstimated);
+    if (hasRT) t = Date.parse(e.departureTimeEstimated);
+    if (!isFinite(t)) { if (!isFinite(tP)) continue; t = tP; hasRT = false; }
+    out.push({
+      tripId: "vvs|" + (e.servingLine.code || e.servingLine.number || "?") + "|" + t,
+      line: String(e.servingLine.name || e.servingLine.number || "").trim() || "Fahrt",
+      direction: String(e.servingLine.direction || ""),
+      plannedTime: isoHHMM(isFinite(tP) ? tP : t), actualTime: isoHHMM(t),
+      actualRelativeTime: Math.round((t - now) / 1000),
+      status: hasRT ? "PREDICTED" : "PLANNED",
+      alerts: [], plat: String(e.platform || "")
+    });
+  }
+  out.sort((a, b) => a.actualRelativeTime - b.actualRelativeTime);
+  return out.length ? out : null;
+}
+function dvbDate(s) {   // .NET-JSON-Datum "/Date(1698...+60)/" -> Millisekunden
+  const m = String(s || "").match(/Date\((\d+)(?:[+-]\d+)?\)/);
+  return m ? Number(m[1]) : null;
+}
+async function rsResolveDVB(m) {   // DVB-Stop-ID über den pointfinder (namentlich, GK4 ohne Koordinatenabgleich)
+  if (m.rId) return m.rId;
+  const res = await apiFetch("dvb", "https://webapi.vvo-online.de/tr/pointfinder?format=json&stopsOnly=true" +
+    "&assignedStops=false&limit=0&query=" + encodeURIComponent(m.name.replace(/…/g, "")) + "&dvb=true");
+  if (!res.ok) return null;
+  const j = await res.json();
+  const pts = String(j.Points || "").split(";");
+  const want = rsFold(m.name).slice(0, 8);
+  for (const pt of pts) {
+    const f = String(pt || "").split("|");
+    if (f.length < 4 || !/^\d+$/.test(f[0])) continue;
+    let ok = false;
+    for (let i = 2; i <= 3 && i < f.length; i++) {
+      const nn = rsFold(f[i]).slice(0, 8);
+      if (nn && (nn === want || nn.indexOf(want) === 0 || want.indexOf(nn) === 0)) { ok = true; break; }
+    }
+    if (!ok) continue;
+    m.rId = f[0];
+    return m.rId;
+  }
+  return null;
+}
+function mvvDT(d) {   // MVV-EFA-Datum {year,month,day,hour,minute} -> ISO (Minute kann einstellig sein)
+  if (!d || !d.year || d.month == null || d.day == null || d.hour == null || d.minute == null) return "";
+  const p = n => String(n).padStart(2, "0");
+  return d.year + "-" + p(d.month) + "-" + p(d.day) + "T" + p(d.hour) + ":" + p(d.minute) + ":00";
+}
+async function rsDepsMVV(m) {   // München/Umland: offizielle MVV-EFA /ng/ mit Echtzeit, namentlich und koordinatenverifiziert
+  const base = "https://efa.mvv-muenchen.de/ng/XSLT_DM_REQUEST?outputFormat=JSON&language=de&stateless=1" +
+    "&coordOutputFormat=WGS84%5BDD.DDDDD%5D&useRealtime=1&zope_command=enquiry&type_dm=stop" +
+    "&itOptionsActive=1&ptOptionsActive=1&mergeDep=1&useAllStops=1&mode=direct&anyMaxSizeHitList=10000&name_dm=";
+  const call = async id => {
+    const res = await apiFetch("mvv", base + encodeURIComponent(id));
+    return res.ok ? await res.json() : null;
+  };
+  const parsePoints = j => {   // dm.points kann dict {point} ODER Liste sein (mehrdeutige Namen)
+    const pts = (j && j.dm && j.dm.points) || null;
+    if (!pts) return [];
+    const arr = Array.isArray(pts) ? pts : (pts.point ? [].concat(pts.point) : []);
+    return arr.filter(p => p && p.usage === "dm" && p.stateless);
+  };
+  const mvvDepsArr = j => {   // departureList ist Liste oder {departure:[...]}
+    const dl = (j && j.departureList) || null;
+    if (!dl) return [];
+    return Array.isArray(dl) ? dl : [].concat(dl.departure || []);
+  };
+  const verify = (j, wantId) => {   // eindeutige Auflösung: Punkt-Koordinaten <= 600 m, sonst raus
+    for (const p of parsePoints(j)) {
+      const co = String(((p.ref || {}).coords) || "");
+      if (!co) continue;
+      const cl = co.split(",");
+      if (cl.length < 2) continue;
+      const la = parseFloat(cl[1]), lo = parseFloat(cl[0]);
+      if (!isFinite(la) || !isFinite(lo)) continue;
+      if (dist({ lat: la, lon: lo }, m) > 600) continue;
+      if (wantId && p.stateless !== wantId) continue;
+      m.rId = String(p.stateless);
+      return String(p.stateless);
+    }
+    return null;
+  };
+  let j = null;
+  if (m.rId) {
+    j = await call(m.rId);
+    if (!j || !verify(j, m.rId)) return null;
+  } else {
+    j = await call(m.name);
+    const pts = parsePoints(j);
+    let ok = !!(mvvDepsArr(j).length && verify(j, null));
+    if (!ok) {   // mehrdeutiger Name: Kandidaten einzeln nach-Resolve, Distanz entscheidet (max. 5 Versuche)
+      for (const p of pts.slice(0, 5)) {
+        const j2 = await call(p.stateless);
+        if (!j2) continue;
+        if (mvvDepsArr(j2).length && verify(j2, p.stateless)) { j = j2; ok = true; break; }
+      }
+    }
+    if (!ok) return null;
+  }
+  const dl = mvvDepsArr(j);
+  const now = Date.now();
+  const out = [];
+  for (const x of dl) {
+    if (!x || !x.servingLine) continue;
+    const sv = x.servingLine;
+    const isoP = mvvDT(x.dateTime);
+    if (!isoP) continue;
+    const hasRT = !!(x.realDateTime && sv.realtime === "1" && mvvDT(x.realDateTime));
+    const tP = Date.parse(isoP);
+    const tR = hasRT ? Date.parse(mvvDT(x.realDateTime)) : NaN;
+    const t = isFinite(tR) ? tR : tP;
+    if (!isFinite(t)) continue;
+    const cd = x.countdown != null ? parseInt(x.countdown, 10) : Math.round((t - now) / 60000);
+    if (!isFinite(cd) || cd < 0) continue;   // bereits abgefahrene Fahrten haben negativen Countdown
+    out.push({
+      tripId: "mvv|" + (sv.stateless || sv.code || "?") + "|" + t,
+      line: String(sv.symbol || sv.number || sv.name || "").trim() || "Fahrt",
+      direction: String(sv.direction || ""),
+      plannedTime: isoHHMM(isFinite(tP) ? tP : t), actualTime: isoHHMM(t),
+      actualRelativeTime: cd * 60,
+      status: hasRT ? "PREDICTED" : "PLANNED",
+      alerts: [], plat: String(x.platformName || x.platform || "")
+    });
+  }
+  out.sort((a, b) => a.actualRelativeTime - b.actualRelativeTime);
+  return out.length ? out : null;
+}
+async function rsDepsDVB(m) {   // Dresden: offene Web-API (RealTime/ScheduledTime als .NET-Datum)
+  const id = await rsResolveDVB(m);
+  if (!id) return null;
+  const res = await apiFetch("dvb", "https://webapi.vvo-online.de/dm", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ stopid: id, time: (new Date()).toISOString(), limit: 40,
+      isarrival: false, shorttermchanges: true, mentzonly: false })
+  });
+  if (!res.ok) return null;
+  const j = await res.json();
+  const now = Date.now();
+  const out = [];
+  for (const d of (j.Departures || [])) {
+    if (!d) continue;
+    const tP = dvbDate(d.ScheduledTime), tE = dvbDate(d.RealTime);
+    if (tP == null) continue;
+    const t = tE != null ? tE : tP;
+    out.push({
+      tripId: "dvb|" + (d.Id || id) + "|" + t,
+      line: String(d.LineName || d.Line || "").trim() || "Fahrt",
+      direction: String(d.Direction || ""),
+      plannedTime: isoHHMM(tP), actualTime: isoHHMM(t),
+      actualRelativeTime: Math.round((t - now) / 1000),
+      status: tE != null ? "PREDICTED" : "PLANNED",
+      alerts: [], plat: (d.Platform && typeof d.Platform === "object") ? String(d.Platform.Name || "") : String(d.Platform || "")
+    });
+  }
+  out.sort((a, b) => a.actualRelativeTime - b.actualRelativeTime);
+  return out.length ? out : null;
+}
+/* v1.5.2 REMDEP-GTFS-START: DELFI-Verspaetungs-Overlay (gtfs.de) ueber gtfsproxy.php.
+   Der Proxy (gtfsproxy.php neben dieser Seite bzw. DONKEY_BASE im file-Kontext) hoert den
+   freien Sammelstream realtime.gtfs.de ab (GTFS-Realtime als Protokollpuffer, ca. 10 MB,
+   alle 10 Sekunden neu; Datenbasis DELFI, gtfs.de free, CC BY 4.0) und antwortet JE Station
+   mit einer kleinen Liste der dort aktiven Fahrten: l = Linie, d = Verspaetung in Sekunden
+   (negativ = frueher), p = planmaessige Abfahrtszeit HH:MM (nur Schienenfahrten aus den
+   stop_times der Regional- und Fernverkehrsfeeds, sonst null), s = stop_sequence,
+   t = Trip-ID. Fehler-Philosophie: antwortet der Proxy nicht oder mit ok:false, bleibt
+   alles einfach beim Anzeigestand, die Zeilen bleiben Plan-Sollzeiten. Seit v1.5.3 greift
+   im nah.sh-Gebiet ZUERST delfiproxy.php (echter DELFI-Pool, siehe REMDEP-DELFI), diese
+   Quelle ergaenzt nur Zeilen ohne DELFI-Treffer. */
+const GTFS_MIN_DELAY_S = 60;    // Overlay earliest ab 60 s Verspaetung
+const GTFS_SPREAD_S = 90;       // Bus-Konsistenz: Spannweite der Delays einer Linie
+const GTFS_MATCH_MIN = 2;       // Schiene: Planzeit-Ausgleichsfenster in Minuten
+const rsGtfsCache = { key: "", ts: 0, at: null };
+function rsGtfsProxyURL() {   // Web: relativ, Android file://: feste Produktiv-URL (wie DONKEY_BASE)
+  return (location && location.protocol === "file:")
+    ? "https://pixcaelium.timo-damm.de/apps/citysurfers/gtfsproxy.php" : "gtfsproxy.php";
+}
+/* v1.5.3 REMDEP-DELFI-START: delfiproxy.php zapft den ECHTEN DELFI-Pool (Mobilithek,
+   GTFS-Realtime per Clientzertifikat) an und bindet die Verspaetungen an die offiziellen
+   nah.sh-Solldaten (GTFS des Landes SH, CC BY 4.0). Im nah.sh-Footprint (Grob-BBox) hat
+   sein Overlay Vorrang, weil der DELFI-Pool dort lueckenlos ist; gtfsproxy uebernimmt nur
+   Zeilen ohne DELFI-Treffer (deckt Fernzuege, falls der Pool IC/ICE verpasst). Ausserhalb
+   des Fussabdrucks bleibt alles beim bisherigen gtfsproxy-Overlay, dort kennt delfiproxy
+   schlicht keine Stops. */
+function rsDelfiProxyURL() {   // Web: relativ, Android file://: feste Produktiv-URL (wie DONKEY_BASE)
+  return (location && location.protocol === "file:")
+    ? "https://pixcaelium.timo-damm.de/apps/citysurfers/delfiproxy.php" : "delfiproxy.php";
+}
+const DELFI_SH = { latMin: 53.3, latMax: 55.6, lonMin: 7.8, lonMax: 11.6 };   // Grob-BBox nah.sh
+function rsInSH(m) {   // liegt die Station im nah.sh-Footprint -> beide Proxys fragen
+  return !!(m && typeof m.lat === "number" && typeof m.lon === "number" &&
+    m.lat >= DELFI_SH.latMin && m.lat <= DELFI_SH.latMax &&
+    m.lon >= DELFI_SH.lonMin && m.lon <= DELFI_SH.lonMax);
+}
+const rsDelfiCache = { key: "", ts: 0, at: null };
+async function rsDelfiFetch(m) {   // wie rsGtfsFetch: 45 s Cache, Fehler = still kein Beitrag
+  const now = Date.now();
+  if (rsDelfiCache.key !== m.shortName || now - rsDelfiCache.ts > 45000 || !rsDelfiCache.at) {
+    const res = await apiFetch("delfi", rsDelfiProxyURL() + "?lat=" + m.lat.toFixed(4) + "&lon=" + m.lon.toFixed(4));
+    const j = res.ok ? await res.json().catch(() => null) : null;
+    if (!j || !j.ok || !Array.isArray(j.at)) return null;
+    rsDelfiCache.key = m.shortName;
+    rsDelfiCache.ts = now;
+    rsDelfiCache.at = j.at;
+  }
+  return rsDelfiCache.key === m.shortName ? rsDelfiCache.at : null;
+}
+/* v1.5.3 REMDEP-DELFI-END */
+function rsGtfsWrap(a, b) {   // Minuten-Differenz mit Mitternacht-Umbruch (kuerzester Weg)
+  let d = (a - b) % 1440;
+  if (d > 720) d -= 1440;
+  if (d < -720) d += 1440;
+  return d;
+}
+async function rsGtfsFetch(m) {   // je Station 45 s Cache; Proxy-Fehler = still kein Overlay
+  const now = Date.now();
+  if (rsGtfsCache.key !== m.shortName || now - rsGtfsCache.ts > 45000 || !rsGtfsCache.at) {
+    const res = await apiFetch("gtf", rsGtfsProxyURL() + "?lat=" + m.lat.toFixed(4) + "&lon=" + m.lon.toFixed(4));
+    const j = res.ok ? await res.json().catch(() => null) : null;
+    if (!j || !j.ok || !Array.isArray(j.at)) return null;
+    rsGtfsCache.key = m.shortName;
+    rsGtfsCache.ts = now;
+    rsGtfsCache.at = j.at;
+  }
+  return rsGtfsCache.key === m.shortName ? rsGtfsCache.at : null;
+}
+function rsDelayFor(at, lf, plMin) {   // Verspaetung einer Quelle fuer Linie+Planzeit suchen
+  if (plMin != null) for (const e of at) {   // Schiene: Linie passt und Planzeit im ±2-Minuten-Fenster
+    if (!e || !e.l || typeof e.d !== "number" || !e.p) continue;
+    if (rsFold(e.l) !== lf) continue;
+    if (Math.abs(rsGtfsWrap(plMin, hhmmToMin(e.p))) <= GTFS_MATCH_MIN) return e.d;
+  }
+  const ds = [];   // Bus/abhaengige Planbindung: konsistente Delays der ganzen Linie
+  for (const e of at) {
+    if (!e || !e.l || typeof e.d !== "number" || e.p) continue;
+    if (rsFold(e.l) === lf) ds.push(e.d);
+  }
+  if (ds.length) {
+    const mx = Math.max.apply(null, ds), mn = Math.min.apply(null, ds);
+    if (mx - mn <= GTFS_SPREAD_S) {
+      const s = ds.slice().sort((a, b) => a - b);
+      return s[Math.floor((s.length - 1) / 2)];
+    }
+  }
+  return null;
+}
+async function rsOverlayGtfs(m, rows) {   // nur geplante Zeilen, vvPREDICTED bleibt unberuehrt
+  try {   // v1.5.3: Quellen in Prioritaet - in SH delfiproxy zuerst, gtfsproxy ergaenzt
+    if (!m || m.lat == null || m.lon == null || !Array.isArray(rows)) return rows;
+    const planRows = rows.filter(r => r && r.status === "PLANNED");
+    if (!planRows.length) return rows;
+    const srcs = [];
+    if (rsInSH(m)) {   // delfiproxy: Fehler/warm/leer = still nur gtfsproxy (kein Beitrag)
+      const dAt = await rsDelfiFetch(m).catch(() => null);
+      if (dAt && dAt.length) srcs.push({ tag: "delfi", at: dAt });
+    }
+    const gAt = await rsGtfsFetch(m).catch(() => null);
+    if (gAt && gAt.length) srcs.push({ tag: "gtf", at: gAt });
+    if (!srcs.length) return rows;
+    for (const r of planRows) {
+      const lf = rsFold(r.line);
+      let d = null, tag = null;
+      for (const s of srcs) {
+        d = rsDelayFor(s.at, lf, hhmmToMin(r.plannedTime));
+        if (d != null) { tag = s.tag; break; }   // erste Quelle mit Treffer gewinnt
+      }
+      if (d == null || Math.abs(d) < GTFS_MIN_DELAY_S) continue;
+      r.gDelay = d;   // Sekunden, negativ = frueher; Uhrzeit und Countdown rechnen es ein
+      r.gSrc = tag;   // v1.5.3: Chip zeigt die Quelle (DELFI- oder gtfs.de-Realtime)
+      r.actualRelativeTime = (r.actualRelativeTime || 0) + d;
+    }
+    rows.sort((a, b) => (a.actualRelativeTime || 0) - (b.actualRelativeTime || 0));
+    return rows;
+  } catch (e) { return rows; }
+}
+async function rsGetDepartures(sn) {   // Facelift-System: regional zuerst, sonst nah.sh-Fallback
+  const m = remoteStops.get(sn);
+  if (!m || !m.lid) return null;
+  let rows = null;
+  try {
+    if (m.svc === "vbb") rows = await rsDepsVBB(m);
+    else if (m.svc === "vvs") rows = await rsDepsVVS(m);
+    else if (m.svc === "mvv") rows = await rsDepsMVV(m);
+    else if (m.svc === "dvb") rows = await rsDepsDVB(m);
+  } catch (e) { rows = null; }
+  if (!rows) { try { rows = await rsDepsNahsh(m); } catch (e) { rows = null; } }
+  if (rows && rows.some(r => r && r.status === "PLANNED"))
+
+    try { rows = await rsOverlayGtfs(m, rows); } catch (e) { /* Overlay ist zusaetzlich, nie kritisch */ }
+  return rows;
+}
+/* v1.5.2 REMDEP-GTFS-END */
+/* REMDEP-END */
+// Fahrtverlauf einer Zugfahrt inkl. Soll/Ist je Station (direkt aus JourneyDetails)
+async function dbTrip(tripId, depTime, kvgPlanned) {
+  try {
+    const res = await dbFetch([{ meth: "JourneyDetails", req: { jid: tripId } }]);
+    const out = res.svcResL && res.svcResL[0] && res.svcResL[0].res;
+    const j = out && out.journey;
+    if (!j || !j.stopL) throw new Error("no journey");
+    const locL = (out.common && out.common.locL) || [];
+    const prodL = (out.common && out.common.prodL) || [];
+    const prod = prodL[j.prodX] || {};
+    currentTrip.route = (prod.name || (kvgPlanned ? "Bus" : "DB")).trim();
+    currentTrip.direction = j.dirTxt || "";
+    // Geplante KVG-Fahrt: NAH.SH-Stationen (extId) auf bekannte KVG-Haltestellen
+    // abbilden – bekannte Stationen werden klickbar (neuer Reiter), GPS-Fortschritt
+    // und Wecker funktionieren. Die Zuordnung stammt aus dem NAH.SH-LID-Cache
+    // (nahshLocFor speichert je KVG-Station den LID inklusive extId „@L=…“).
+    let kvgExt = null;
+    if (kvgPlanned) {
+      kvgExt = {};
+      for (const ksn in nahshLocCache) {
+        const m = nahshLocCache[ksn] && nahshLocCache[ksn].lid
+          ? String(nahshLocCache[ksn].lid).match(/@L=(\d+)/) : null;
+        if (m && !kvgExt[m[1]]) kvgExt[m[1]] = ksn;
+      }
+    }
+    // Startindex bestimmen: die zur angeklickten Abfahrt passende Station+durchgang.
+    // JourneyDetails liefert den GANZEN Tageslauf der Fahrt; bei SEV-Schleifen
+    // steht dieselbe Haltestelle mehrfach darin. Gesucht ist der Durchgang, dessen
+    // geplante Zeit der Abfahrtszeit aus der Liste entspricht.
+    // Achtung: die extId in JourneyDetails (z.B. 4940199) weicht von unserer
+    // Stations-ID (z.B. DB:9049079) ab -> zusätzlich per Name vergleichen.
+    // v1.6.45: Auch Fern-Stationen (RS:<extId>) auf die extId abbilden.
+    const snStr = String(currentTrip.sn || "");
+    const stExt = (snStr.indexOf("DB:") === 0 || snStr.indexOf("RS:") === 0) ? snStr.slice(3) : ""; // "DB:<extId>"/"RS:<extId>" -> extId (geplante KVG-Fahrten: nur Namensvergleich)
+    const stStop = stops.find(s => s.shortName === currentTrip.sn) ||
+      (isRS(currentTrip.sn) ? remoteStops.get(currentTrip.sn) : null);   // v1.6.45: Fern-Station namentlich vergleichen
+    const stName = stStop ? String(stStop.name || "").replace(/\s*\(DB\)\s*$/, "").trim() : "";
+    const norm = s => String(s || "").toLowerCase().replace(/[^a-z0-9äöüß]/g, "");
+    const stN = norm(stName);
+    const isSt = p => {
+      const loc = locL[p.locX] || {};
+      if (String(loc.extId || "") === stExt) return true;
+      if (!stN || stN.length < 6) return false;
+      const n = norm(loc.name);
+      return (n && (n.indexOf(stN) === 0 || stN.indexOf(n) === 0)) ||
+             (n.length >= 6 && (n.indexOf(stN) >= 0 || stN.indexOf(n) >= 0));
+    };
+    const wantHHMM = depTime ? depTime.replace(":", "") : null; // "HHMM"
+    let start = -1, firstHit = -1;
+    for (let i = 0; i < j.stopL.length; i++) {
+      const p = j.stopL[i];
+      if (!isSt(p)) continue;
+      if (firstHit < 0) firstHit = i;
+      const tS = p.dTimeS ? (String(p.dTimeS).length > 6 ? String(p.dTimeS).slice(-6) : String(p.dTimeS)) : "";
+      if (wantHHMM && tS.slice(0, 4) === wantHHMM) { start = i; break; }
+    }
+    if (start < 0) start = (firstHit < 0) ? 0 : firstHit;
+    currentTrip.startIdx = start;   // angeklickte Station (SEV-Schleifen: eindeutiger Durchgang)
+    currentTrip.fromIdx = start;    // Standardansicht des Verlaufs beginnt hier (s. tripSectionHTML)
+    currentTrip.stops = j.stopL.map((p, k) => {   // ganzer Lauf: Abfahrts- bis Endstation
+      const idx = k;
+      const loc = locL[p.locX] || {};
+      const key = tripId + "#" + idx;
+      // Endstation hat keine Abfahrtszeit -> Ankunftszeit (aTimeS/aTimeR) anzeigen
+      const isArr = !p.dTimeS && !!p.aTimeS;
+      const planned = dbHHMM(p.dTimeS || p.aTimeS);
+      const actual = dbHHMM(p.dTimeR || p.dTimeS || p.aTimeR || p.aTimeS);
+      const [ph, pm] = (planned || "").split(":").map(Number);
+      const [ah, am] = (actual || "").split(":").map(Number);
+      currentTrip.delay[key] = {
+        plannedTime: planned, actualTime: actual,
+        delayMin: (isFinite(ph) && isFinite(pm) && isFinite(ah) && isFinite(am))
+          ? (ah * 60 + am) - (ph * 60 + pm) : null,
+        ts: Date.now()
+      };
+      // geplante KVG-Fahrt: extId auf KVG-Station abbilden (klickbar, GPS, Wecker),
+      // unbekannte Stationen (außerhalb des KVG-Bereichs / LID nicht im Cache)
+      // bekommen die NAH.SH-Kennung – reine Anzeige, kein Klick.
+      let snOut;
+      if (kvgExt && kvgExt[String(loc.extId || "")]) snOut = kvgExt[String(loc.extId || "")];
+      else snOut = loc.extId ? (kvgPlanned ? "NAH:" + loc.extId : "DB:" + loc.extId)
+                             : (kvgPlanned ? "NAH:x" + idx : "DB:x" + idx);
+      const kvgStop = kvgExt && kvgExt[String(loc.extId || "")]
+        ? stops.find(x => x.shortName === kvgExt[String(loc.extId || "")]) : null;
+      return {
+        shortName: snOut,
+        name: (kvgStop && kvgStop.name) || loc.name || "?", time: actual, isArr,
+        // eigene Koordinaten je Station (v1.3.12): Damit der blaue Leuchtpunkt
+        // und die 50-m-Fortschritt-Logik auch in NAH.SH-Laeufen (Zuege und
+        // geplante KVG-Fahrten) kontinuierlich laufen koennen, und zwar ueber
+        // JEDE Station, nicht nur ueber die bekannten DB-Bahnhoefe.
+        lat: (loc.crd && loc.crd.y != null) ? loc.crd.y / 1e6 : null,
+        lon: (loc.crd && loc.crd.x != null) ? loc.crd.x / 1e6 : null,
+        status: (p.dTimeR || p.aTimeR) ? "PREDICTED" : "PLANNED",
+        seq: idx, key
+      };
+    });
+    currentTrip.loading = false;
+  } catch (e) {
+    currentTrip.loading = false;
+    currentTrip.error = true;
+  }
+}
+
+// ---------- Abfahrtsdaten ----------
+const depCache = new Map(); // sn -> deps (bis globaler Reset)
+async function getDepartures(sn) {
+  if (depCache.has(sn)) return depCache.get(sn);
+  if (isRS(sn)) {   // v1.5.0: Fern-Station: regionaler Live-Dienst, sonst nah.sh-Fallback
+    const deps = await rsGetDepartures(sn);
+    if (deps) { depCache.set(sn, deps); return deps; }
+    return null;
+  }
+  if (isDB(sn)) {
+    try {
+      const r = await dbDepartures(sn);
+      if (!r) return null;
+      depCache.set(sn, r.deps);
+      dbPlatformCache.set(sn, r.platforms);
+      return r.deps;
+    } catch (e) { return null; }
+  }
+  try {
+    const res = await apiFetch("kvg", DEPART_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: "stop=" + encodeURIComponent(sn)
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    const deps = (data.actual || []).map(d => ({
+      tripId: d.tripId, line: d.patternText, direction: d.direction,
+      plannedTime: d.plannedTime, actualTime: d.actualTime,
+      actualRelativeTime: d.actualRelativeTime, status: d.status,
+      alerts: d.generalAlerts || []
+    }));
+    depCache.set(sn, deps);
+    return deps;
+  } catch (e) {
+    return null;
+  }
+}
+
+// ---------- Sichtbarkeits-Steuerung ----------
+const stopViews = new Map(); // sn -> {stop, meters, fetchTs, deps, platforms, fetched, reloading}
+function viewOf(sn) {
+  if (!stopViews.has(sn)) {
+    const stop = stops.find(s => s.shortName === sn) ||
+      (isRS(sn) ? remoteStops.get(sn) : null);   // v1.5.0: Fern-Stationen im selben View-System
+    if (!stop) return null;
+    stopViews.set(sn, { stop, meters: null, fetchTs: 0, deps: null, platforms: null, fetched: false, reloading: false, error: false });
+  }
+  return stopViews.get(sn);
+}
+async function enrichRow(stop, force) {
+  const v = viewOf(stop.shortName);
+  if (!v) return;
+  if (!v.meters || force) {
+    const m = await walkMeters(stop);
+    if (m != null && (!v.meters || Math.abs(v.meters - m) / Math.max(v.meters, 1) > 0.15)) v.meters = m;
+    else if (m != null && !v.meters) v.meters = m;
+  }
+  if (!v.fetched) {
+    v.reloading = true;
+    try {
+      const [deps, platforms] = await Promise.all([getDepartures(stop.shortName), loadPlatforms(stop.shortName)]);
+      v.deps = deps; v.platforms = platforms;
+      v.fetched = !!deps; v.fetchTs = Date.now();
+      v.error = !deps;   // fehlgeschlagene Erst-Abfrage: Fehlerzustand statt „lädt ewig“
+    } catch (e) {
+      v.error = true;   // nie mit hängendem reloading zurückbleiben
+    } finally {
+      v.reloading = false;
+    }
+    // Vorab-Laden abgeschlossen: Auch das Stations-Panel nachziehen. Ohne das
+    // blieb der frisch geöffnete Reiter bei „Daten werden geladen …“ hängen,
+    // wenn die Zeile angeklickt wurde, während ihr Vorab-Lauf noch lief
+    // (refetchStop springt dann am reloading-Guard an und rendert nie selbst).
+    renderPanels();
+  }
+}
+
+function renderViews() {
+  if (sugBox.hidden) return;
+  for (const el of sugBox.querySelectorAll("div[data-sn]")) renderView(el.dataset.sn, el);
+}
+
+// Nur diese Station: neue Abfrage (Auto-Cooldown 15 s)
+async function refetchStop(sn, manual) {
+  const v = viewOf(sn);
+  if (!v) return;
+  const now = Date.now();
+  // Auto-Aktualisierung mit Cooldown, damit Soll/Ist laufend frisch bleiben
+  if (!manual && now - (v.lastAuto || 0) < 40000) return;
+  if (v.reloading) return;
+  v.lastAuto = now;
+  v.reloading = true;
+  renderViews();
+  depCache.delete(sn);
+  let deps = null, platforms = null, err = false;
+  try {
+    [deps, platforms] = await Promise.all([getDepartures(sn), loadPlatforms(sn)]);
+  } catch (e) { err = true; }
+  if (deps) {
+    v.deps = deps; v.platforms = platforms;
+    v.fetched = true; v.fetchTs = Date.now(); v.error = false;
+  } else {
+    // Fehlgeschlagene Abfrage (Netzwerk/API-Fehler, null statt Abfahrten):
+    // Zustand sauber aufräumen und als Fehler markieren – NIE im „lädt …“-
+    // Zustand hängen bleiben. Sonst bliebe der Reiter für immer leer und
+    // selbst ↻ könnte ihn nicht mehr füllen (Bug „leerer Stationsreiter“).
+    err = true;
+    v.fetchTs = Date.now();
+    if (!v.deps || !v.deps.length) { v.fetched = false; v.deps = null; v.platforms = null; }
+    // mit Altdaten: letzte Abfahrten bleiben sichtbar, Hinweis im Panel
+  }
+  v.error = err;
+  v.reloading = false;
+  renderViews();
+  renderPanels();
+}
+
+// ---------- „später“/„früher“: Abfahrtsliste seitenweise blättern ----------
+// „später“ (unten): je Klick sechs weitere Einträge. KVG-Busse: Das Live-Fenster
+// ist kurz (~25 min); geplante Abfahrten kommen aus dem NAH.SH-Fahrplan
+// (LocMatch + StationBoard, Zuordnung max. 150 m von der KVG-Haltestelle).
+// DB: Die Fahrplan-Einträge kommen bereits mit der Live-Abfrage (rund 10 h) –
+// „später“ schaltet je Klick sechs Einträge jenseits des 6-h-Fensters frei.
+// „früher“ (oben): je Klick sechs bereits abgefahrene Verbindungen über die
+// NAH.SH-Abfahrtstafel mit zurückliegender Anfragezeit (nur Planzeit).
+async function laterDeps(sn) {
+  const v = viewOf(sn);
+  if (!v) return;
+  v.moreOpen = true;
+  v.fwdShown = (v.fwdShown || 0) + 6;
+  refetchStop(sn, true);                 // 1) Live-Abfahrten aktualisieren (rendert selbst)
+  if (!isDB(sn) && (!v.plannedTried || Date.now() - (v.plannedTs || 0) > 600000)) {
+    try { await fetchPlannedDeps(sn); } catch (e) {}   // 2) Fahrplan auffüllen (max. 10 min alt)
+  }
+  renderPanels();
+  renderViews();
+}
+async function earlierDeps(sn) {
+  const v = viewOf(sn);
+  if (!v) return;
+  try { await fetchEarlierDeps(sn); } catch (e) {}
+  renderPanels();
+  renderViews();
+}
+const nahshLocCache = JSON.parse(localStorage.getItem("kvg-nahshloc") || "{}"); // sn -> {lid, ok, ts}
+function saveNahshLocCache() {
+  try { localStorage.setItem("kvg-nahshloc", JSON.stringify(nahshLocCache)); } catch (e) {}
+}
+// NAH.SH-Haltestelle zu einer KVG-Haltestelle: LocMatch („Kiel <Name>“); der Treffer
+// muss höchstens 150 m von der KVG-Position entfernt sein (Namensgleichheit genügt nicht).
+async function nahshLocFor(stop) {
+  const c = nahshLocCache[stop.shortName];
+  if (c && c.lid && Date.now() - (c.ts || 0) < 30 * 86400e3) return c.lid;
+  if (c && c.ok === false && Date.now() - (c.ts || 0) < 7 * 86400e3) return null;
+  let ok = false, lid = null;
+  try {
+    const res = await dbFetch([{ meth: "LocMatch",
+      req: { input: { loc: { type: "S", name: "Kiel " + stop.name }, field: "S" } } }]);
+    const locs = (res.svcResL && res.svcResL[0] && res.svcResL[0].res &&
+      res.svcResL[0].res.match && res.svcResL[0].res.match.locL) || [];
+    let best = null, bestD = 1e9;
+    for (const l of locs) {
+      const crd = l.crd || {};
+      if (!crd.x || !crd.y) continue;
+      const d = dist({ lat: crd.y / 1e6, lon: crd.x / 1e6 }, stop);
+      if (d < bestD) { bestD = d; best = l; }
+    }
+    if (best && bestD <= 150 && best.lid) { ok = true; lid = best.lid; }
+  } catch (e) {}
+  nahshLocCache[stop.shortName] = { lid, ok, ts: Date.now() };
+  saveNahshLocCache();
+  return ok ? lid : null;
+}
+// HAFAS-Zeit („HHMMSS“, ggf. mit Tagesoffset-Präfix) am Datum „YYYYMMDD“ in
+// lokale Millisekunden umrechnen (setDate statt Addition: DST-sicher).
+function hafasAbsMs(date, t) {
+  if (!t) return null;
+  const s = String(t);
+  const s6 = (s.length > 6 ? s.slice(-6) : s).padStart(6, "0");
+  const day = s.length > 6 ? (parseInt(s.slice(0, s.length - 6), 10) || 0) : 0;
+  const y = parseInt(date.slice(0, 4), 10), mo = parseInt(date.slice(4, 6), 10), d = parseInt(date.slice(6, 8), 10);
+  if (!y || !mo || !d) return null;
+  const h = parseInt(s6.slice(0, 2), 10) || 0;   // Stunden > 23 = Überlauf in den Folgetag
+  const dt = new Date(y, mo - 1, d, h % 24, parseInt(s6.slice(2, 4), 10) || 0, parseInt(s6.slice(4, 6), 10) || 0);
+  dt.setDate(dt.getDate() + day + Math.floor(h / 24));
+  return dt.getTime();
+}
+// Betriebstag aus der NAH.SH-jid (endet auf TTMMJJJJ, z. B. „1|19685|1|100|16112026“):
+// Abfahrten nach Mitternacht tragen KEINEN Tagesoffset-Präfix, wenn ihr Betriebstag
+// vom Anfragedatum abweicht – ihre Zeit ist relativ zum BETRIEBSTAG aus der jid zu
+// lesen. Mit dem Anfragedatum gerechnet erscheinen Busse von morgen früh als
+// „heute früh“ (8–16 h in der Vergangenheit) und sprengen das „früher“-Paging.
+function hafasJidDate(jid, fallback) {
+  const m = String(jid || "").match(/(\d{2})(\d{2})(\d{4})$/);
+  return m ? (m[3] + m[2] + m[1]) : fallback;
+}
+// NAH.SH-Abfahrtstafel ab einem beliebigen Zeitpunkt (auch zurückliegend):
+// rohe Einträge mit absoluter Abfahrtszeit in ms. mask: 31 = Schiene, 32 = Bus.
+// Wirft bei API-Fehlern (z. B. HAMM-Rate-Limit), damit Aufrufer „fehlgeschlagen“
+// von „wirklich keine Abfahrten“ unterscheiden können.
+async function nahshBoardEntries(lid, T, mask) {
+  const p = x => String(x).padStart(2, "0");
+  const date = T.getFullYear() + p(T.getMonth() + 1) + p(T.getDate());
+  const time = p(T.getHours()) + p(T.getMinutes()) + p(T.getSeconds());
+  const res = await dbFetch([{ meth: "StationBoard",
+    req: { type: "DEP", stbLoc: { lid }, date, time,
+      jnyFltrL: [{ type: "PROD", mode: "INC", value: mask }], maxJny: 120 } }]);
+  const s0 = res.svcResL && res.svcResL[0];
+  if ((!s0 || (s0.err && s0.err !== "OK")) && res.err)
+    throw new Error("NAH.SH-Fehler " + (res.err || (s0 && s0.err)));
+  const out = s0 && s0.res;
+  if ((!out || !out.jnyL) && s0 && s0.err && s0.err !== "OK")
+    throw new Error("NAH.SH-Fehler " + s0.err);
+  if (!out || !out.jnyL) return [];
+  const prodL = (out.common && out.common.prodL) || [];
+  const list = [];
+  for (const j of out.jnyL) {
+    const prod = prodL[j.prodX] || {};
+    const st = j.stbStop || {};
+    const tS = st.dTimeS || st.dTimeR;
+    if (!tS) continue;
+    const absMs = hafasAbsMs(hafasJidDate(j.jid, date), tS);
+    if (absMs == null) continue;
+    const nm = String(prod.name || "").replace(/^Bus\s+/i, "").trim();
+    // Bus-/Bahnsteig aus dem Board mitnehmen (HAFAS-Felder dPlatF/dPlatR bzw.
+    // dPltfS als Objekt mit txt): Geplante und "frueher"-Zeilen tragen eine
+    // HAFAS-tripId, die nie in die KVG-Steig-Map passt - ihr Steig kommt
+    // direkt aus dem Board-Eintrag mit.
+    const pfOf = pf => pf == null ? null : (pf.txt != null ? pf.txt : pf);
+    // v1.6.45: Geplanter UND Echtzeit-Steig getrennt mitnehmen (Gleis-/Steig-
+    // aenderungen erkennbar), dazu HAFAS-Ausfallkennzeichen (dCncl) und die
+    // DB-Stoerungstexte (himL: "DB hat offensichtlich noch weitere
+    // Informationen", Timo-Befund 27.11.2026 RE7 Gleisaenderung).
+    const himLCommon = (out.common && out.common.himL) || [];
+    const platP = pfOf(st.dPlatF) || pfOf(st.dPltfS) || pfOf(st.dPlatfS) || null;
+    const platR = pfOf(st.dPlatR) || pfOf(st.dPlatfR) || null;
+    const him = (j.himL || []).map(hx => himLCommon[hx.himX]).filter(Boolean)
+      .map(hi => [hi.head, hi.text || hi.lead].filter(Boolean).join(": ")).filter(Boolean);
+    const plat = platR || platP;
+    list.push({ tripId: j.jid, line: nm || "Bus", direction: j.dirTxt || "",
+      plannedTime: dbHHMM(tS), actualTime: dbHHMM(st.dTimeR || tS),
+      hasRT: !!st.dTimeR, absMs, plat: plat,
+      platP: platP, platR: platR, cncl: !!st.dCncl, him: him });
+  }
+  return list;
+}
+// Geplante KVG-Busabfahrten (Fahrplan) über NAH.SH, Horizont 6 h.
+async function fetchPlannedDeps(sn) {
+  const v = viewOf(sn);
+  const stop = stops.find(s => s.shortName === sn);
+  if (!v || !stop) return;
+  const lid = await nahshLocFor(stop);
+  const list = [];
+  // Steig-Anzeige fuer geplante Zeilen: NAH.SH liefert den Steig direkt im
+  // Board mit (Feld dPltfS, live am Hauptbahnhof geprueft). Gezeigt wird er
+  // unter derselben Regel wie bei Live-Zeilen: nur an Stationen, deren
+  // KVG-Steigliste mindestens 3 Steige hat (einfache A/B-Halte bleiben ohne).
+  await getSteige();
+  const showSteig = !!(steige && steige[sn] && steige[sn].length >= 3);
+  let ok = false;
+  if (lid) {
+    try {
+      const now = Date.now();
+      for (const e of await nahshBoardEntries(lid, new Date(), "32")) {
+        const rel = (e.absMs - now) / 1000;
+        if (rel < -120 || rel > 6 * 3600 + 300) continue;   // nur die nächsten 6 h
+        list.push({
+          tripId: e.tripId, line: e.line, direction: e.direction,
+          plannedTime: e.plannedTime, actualTime: e.actualTime,
+          actualRelativeTime: rel, status: e.hasRT ? "PREDICTED" : "PLANNED",
+          alerts: [], planned: true, plat: showSteig ? (e.plat || null) : null
+        });
+      }
+      ok = true;
+    } catch (e) {}
+  } else {
+    ok = true;   // Haltestelle im NAH.SH-Fahrplan unbekannt: das ist ein Ergebnis (plannedLidOk=false)
+  }
+  if (!ok) return;   // NAH.SH nicht erreichbar: Zustand unverändert, „später“ bleibt drückbar
+  list.sort((a, b) => a.actualRelativeTime - b.actualRelativeTime);
+  v.planned = list;
+  v.plannedTs = Date.now();
+  v.plannedTried = true;
+  v.plannedLidOk = !!lid;
+}
+// „früher“: bis zu sechs bereits abgefahrene Verbindungen vor dem Listenanfang
+// nachladen. Die Abfragezeit wandert adaptiv nach hinten (3 min, dann
+// verdoppelnd bis 192 min), bis sechs noch nicht geladene Einträge vor der
+// frühesten sichtbaren Abfahrt dastehen oder der Rahmen erschöpft ist.
+async function fetchEarlierDeps(sn) {
+  const v = viewOf(sn);
+  const stop = stops.find(s => s.shortName === sn);
+  if (!v || !stop) return;
+  const isdb = isDB(sn);
+  const lid = isdb ? ((dbStopOf(sn) || {}).lid || null) : await nahshLocFor(stop);
+  if (!lid) { v.earlierTried = true; return; }
+  // Steig der abgefahrenen Fahrt mitliefern (dPlatF/dPltfS aus dem Board):
+  // Zuege zeigen ihn immer (wie die DB-Live-Tafel), Busse nur, wo die
+  // KVG-Steigliste die Anzeige-Schwelle erfuellt - dieselbe Regel wie live.
+  if (!isdb) await getSteige();
+  const showSteig = isdb || !!(steige && steige[sn] && steige[sn].length >= 3);
+  // früheste zurzeit sichtbare Abfahrt (absolut)
+  let earliest;
+  if (v.earlier && v.earlier.length) earliest = v.earlier[0].absMs;
+  else if (v.deps && v.deps.length) earliest = v.fetchTs + (v.deps[0].actualRelativeTime || 0) * 1000;
+  else earliest = Date.now();
+  const have = {};
+  for (const d of (v.earlier || [])) have[d.jidKey] = 1;
+  let found = [], gotAny = false;
+  for (let dMin = 3; dMin <= 192 && found.length < 6; dMin *= 2) {
+    try {
+      const cand = [];
+      for (const e of await nahshBoardEntries(lid, new Date(earliest - dMin * 60000), isdb ? "31" : "32")) {
+        if (e.absMs >= earliest || e.absMs < earliest - 12 * 3600e3) continue;
+        const k = e.tripId + "@" + e.absMs;
+        if (have[k]) continue;   // bereits geladen
+        cand.push({ e, k });
+      }
+      cand.sort((a, b) => b.e.absMs - a.e.absMs);   // neueste zuerst
+      found = cand;
+      gotAny = true;
+    } catch (err) { break; }
+  }
+  if (!gotAny) {   // NAH.SH (z. B. Rate-Limit) nicht erreichbar: Button bleibt, erneut drücken
+    setLocNote("NAH.SH gerade nicht erreichbar – „früher“ bitte gleich noch einmal drücken.");
+    return;       // earlierTried/exhausted NICHT setzen
+  }
+  const add = found.slice(0, 6);
+  if (add.length) {
+    add.reverse();   // zeitlich aufsteigend (älteste zuerst)
+    const now = Date.now();
+    v.earlier = v.earlier || [];
+    for (const c of add) {
+      v.earlier.push({
+        tripId: c.e.tripId, line: c.e.line, direction: c.e.direction,
+        plannedTime: c.e.plannedTime, actualTime: c.e.actualTime,
+        status: c.e.hasRT ? "PREDICTED" : "PLANNED",
+        actualRelativeTime: (c.e.absMs - now) / 1000,
+        alerts: [], earlier: true, planned: !isdb, absMs: c.e.absMs, jidKey: c.k,
+        plat: showSteig ? (c.e.plat || null) : null
+      });
+    }
+    v.earlier.sort((a, b) => a.absMs - b.absMs);
+    v.earlierTs = now;
+  } else if (v.earlier && v.earlier.length) {
+    v.earlierExhausted = true;   // nichts mehr zu holen: „früher“ ausblenden
+  }
+  v.earlierTried = true;
+}
+
+// Abfahrten wirklich weg (länger als 2 Minuten abgefahren)? Nicht verwechseln mit
+// „für den Fußweg nicht mehr erreichbar“: Eine weit entfernte Station hat laufend
+// Abfahrten, die man zu Fuß nicht mehr schafft – die sind NICHT weg, nur unerreichbar.
+function depsReallyGone(v) {
+  const ageSec = (Date.now() - v.fetchTs) / 1000;
+  return !(v.deps || []).some(d => (d.actualRelativeTime || 0) - ageSec > -180);
+}
+
+// ---------- Buszeilen rendern ----------
+// Zeitfenster der Liste (gemeinsame Basis für Zeilen und Blätter-Links):
+// frühere Einträge (per „früher“ geladen), Live-Fenster, geplante Einträge
+// (KVG: NAH.SH-Fahrplan) bzw. Züge jenseits des 6-h-Fensters (DB, „später“).
+function depWindow(v, horizonSec) {
+  const w = { ageSec: (Date.now() - v.fetchTs) / 1000,
+    agePl: v.plannedTs ? (Date.now() - v.plannedTs) / 1000 : 0,
+    ageEr: v.earlierTs ? (Date.now() - v.earlierTs) / 1000 : 0,
+    fwd: v.moreOpen ? (v.fwdShown || 0) : 0,
+    lastLiveRel: -Infinity, plannedVisible: [], plannedMore: false,
+    dbBeyond: 0, dbMore: false };
+  for (const d of v.deps) {
+    const r = (d.actualRelativeTime || 0) - w.ageSec;
+    if (r > w.lastLiveRel) w.lastLiveRel = r;
+    if (horizonSec && r > horizonSec) w.dbBeyond++;
+  }
+  w.dbMore = w.dbBeyond > w.fwd;
+  // geplante KVG-Fahrten: diejenigen überspringen, die die Live-Auskunft bereits führt
+  for (const d of (v.planned || [])) {
+    const rel = (d.actualRelativeTime || 0) - w.agePl;
+    if (rel <= w.lastLiveRel + 60) continue;
+    if (w.plannedVisible.length < w.fwd) w.plannedVisible.push(d); else w.plannedMore = true;
+  }
+  return w;
+}
+// „früher“-Link über der Liste (zentriert): je Klick sechs abgefahrene Verbindungen
+function earlierHTML(v) {
+  if (!v || !v.fetched) return "";
+  if (isRS(v.stop.shortName)) return "";   // v1.5.0: Fern-Stationen ohne „früher“-Paging (KVG-spezifisch)
+  if (v.earlierExhausted || (v.earlierTried && (!v.earlier || !v.earlier.length))) return "";
+  return '<div class="morewrap"><button class="morelink" data-earlier="' +
+    escapeHtml(v.stop.shortName) + '" title="Die sechs vorherigen (abgefahrenen) Abfahrten nachladen">⬆️ Frühere ⬆️</button></div>';
+}
+// „später“-Link unter der Liste (zentriert): je Klick sechs weitere Einträge
+function laterHTML(v) {
+  if (!v || !v.fetched) return "";
+  if (isRS(v.stop.shortName)) return "";   // v1.5.0: Fern-Stationen ohne „später“-Paging (Live-Fenster reicht)
+  const isdb = isDB(v.stop.shortName);
+  const w = depWindow(v, isdb ? 21600 : null);
+  const link = '<div class="morewrap"><button class="morelink" data-later="' +
+    escapeHtml(v.stop.shortName) + '" title="Live-Abfahrten aktualisieren und sechs weitere Abfahrten nachladen">⬇️ Spätere ⬇️</button></div>';
+  if (isdb) return w.dbMore ? link : "";
+  if (!v.plannedTried) return link;
+  if (w.plannedMore) return link;
+  if (w.plannedVisible.length) return "";   // alles angezeigt
+  return '<div class="morewrap"><small class="rowinfo dim">' +
+    (v.plannedLidOk ? "Keine geplanten Abfahrten in den nächsten Stunden."
+      : "Keine geplanten Abfahrten gefunden (Haltestelle im NAH.SH-Fahrplan unbekannt).") + "</small></div>";
+}
+// Sekunden-Countdown für unmittelbar bevorstehende KVG-Echtzeit-Abfahrten.
+// KVG-Live liefert actualRelativeTime als echten Sekunden-Countdown (live
+// getestet: zählt synchron zur Uhr, nach Abfahrt negativ weiter). Anzeige als
+// M:SS – NUR für Echtzeit-Einträge (PREDICTED/STOPPING) der KVG-API: Bei
+// geplanten oder HAFAS-Zeiten (NAH.SH/DB) sind die Sekunden immer :00, ein
+// Countdown wäre dort Fake-Präzision.
+const CD_MAX_S = 180;    // Countdown maximal 3 Minuten vor der Abfahrt zeigen
+const CD_REFRESH_MS = 20000;   // läuft ein Countdown: Daten alle 20 s nachziehen statt alle 45 s
+function cdFmt(ms) {
+  if (!isFinite(ms) || ms <= 0) return "jetzt";
+  return Math.floor(ms / 60000) + ":" + String(Math.floor(ms % 60000 / 1000)).padStart(2, "0");
+}
+function cdSpan(absMs) {   // tickender Countdown-Span (Ziel_ms absolut), 1-s-Ticker pflegt den Text
+  return '<span class="cd" data-cd="' + Math.round(absMs) + '">' + cdFmt(absMs - Date.now()) + "</span>";
+}
+// 1-Sekunden-Ticker: nur die Countdown-Spans aktualisieren, kein Neurendern
+setInterval(() => {
+  if (document.hidden) return;
+  const now = Date.now();
+  for (const el of document.querySelectorAll("[data-cd]"))
+    el.textContent = cdFmt(Number(el.dataset.cd) - now);
+}, 1000);
+// ---------- Verlaufs-Sekunden-Countdown (Standard seit v1.3.10) ----------
+// Ziel-Millisekunden zu einer "HH:MM"-Zeit: heute, Tages-Wrap-sicher um
+// "jetzt" herum (Nachtfahrten mit Minuten jenseits Mitternacht inklusive).
+function hhmmAbsMs(hhmm) {
+  const m = hhmmToMin(hhmm);
+  if (m == null) return null;
+  return Date.now() + sztWrapDiff(m, sztNowMin()) * 60000;
+}
+// Timer-HTML hinter den Delay-Chip der Verlaufs-Zeilen: "+Xm" bleibt stehen,
+// dahinter tickt "in M:SS" (der 1-s-Ticker oben pflegt alle [data-cd]).
+// Zwei Wurzeln: primMs = Live-/Fahrplan-Ziel (in "Aktuell" stehende Ist-Zeit,
+// sonst Planzeit; das GPS-ETA an der eigenen Haltestelle ist als einziges
+// Ziel auf die Sekunde genau, alle anderen zaehlen auf die volle Minute) ->
+// normale Schrift. sztMs = Raum-Zeit-Ziel -> kursiv; gibt es beide, laeuft
+// der kursive in Klammern dahinter: "in 0:34 (0:56)". Beide nur im
+// CD_MAX_S-Fenster; der kursive nur, wenn er abweicht (v1.6.11: ab 30 Sekunden,
+// (sonst zeigte er nur dasselbe Zifferblatt nochmal). "" ohne Timer.
+function tripCdHTML(nowMs, primMs, sztMs) {
+  const maxMs = CD_MAX_S * 1000;
+  const ok = ms => ms != null && ms > nowMs + 900 && ms - nowMs <= maxMs;
+  const pOk = ok(primMs);
+  const sOk = ok(sztMs) && (!pOk ||
+    Math.abs(sztMs - primMs) >= SZT_TAKEOVER_S * 1000);   // v1.6.11: kursiver Klammer-Countdown ab 30 s Abweichung (vorher: abweichende Minute)
+  if (!pOk && !sOk) return "";
+  const span = (ms, cls) => '<span class="cd' + (cls ? " " + cls : "") + '" data-cd="' +
+    Math.round(ms) + '">' + cdFmt(ms - nowMs) + "</span>";
+  if (pOk && sOk)
+    return ' <span class="tcd" title="Sekunden-Countdown auf die Live-/Fahrplanzeit, kursiv in Klammern die Raum-Zeit-Voraussage">in ' +
+      span(primMs) + ' <span class="szt">(' + span(sztMs, "szt") + ')</span></span>';
+  if (pOk)
+    return ' <span class="tcd" title="Sekunden-Countdown auf die Live-/Fahrplanzeit">in ' + span(primMs) + "</span>";
+  return ' <span class="tcd szt" title="Sekunden-Countdown auf die Raum-Zeit-Voraussage">in ' + span(sztMs, "szt") + "</span>";
+}
+
+function busLinesHTML(v, horizonSec, withFollow) {
+  if (!v || !v.deps) return [];
+  const w = depWindow(v, horizonSec);
+  const walkSec = v.meters ? v.meters / (WALK_SPEED_KMH * 1000 / 3600) : 0;
+  const out = [];
+  // zeitlich aufsteigend: frühere Einträge vor dem Live-Fenster, danach Live,
+  // dann die per „später“ freigeschalteten geplanten Einträge
+  const seq = (v.earlier || []).concat(v.deps, w.plannedVisible);
+  let rank = 0;   // DB: schon sichtbare Einträge jenseits des 6-h-Fensters
+  for (const d of seq) {
+    if (!depFilterOk(d)) continue;   // v1.6.60: Verkehrsmittel-Filter (Anzeige only)
+    const rel = d.earlier ? ((d.actualRelativeTime || 0) - w.ageEr)
+              : d.planned ? ((d.actualRelativeTime || 0) - w.agePl)
+              : (d.actualRelativeTime - w.ageSec);
+    // DB-Paging: jenseits des 6-h-Fensters nur die per „später“ geladenen (je 6)
+    if (horizonSec && !d.earlier && !d.planned && rel > horizonSec) {
+      if (rank >= w.fwd) continue;
+      rank++;
+    }
+    const losMin = Math.round((rel - walkSec) / 60);
+    // Abfahrtszeit entscheidet (kein Erreichbarkeits-Filter mehr): ALLE noch
+    // nicht abgefahrenen Verbindungen stehen in der Liste; Abgefahrene bleiben
+    // bis 3 Minuten grau durchgestrichen stehen und verschwinden dann.
+    if (!d.earlier && rel < -180) continue;
+    // Live-Zeilen: Steig aus der KVG-Steig-Tafel (v.platforms). Geplante und
+    // "frueher"-Zeilen tragen ihren Steig direkt vom NAH.SH-Board (d.plat),
+    // nach derselben Anzeige-Schwelle wie in der Live-Anzeige.
+    const plat = (v.platforms && v.platforms[d.tripId]) || d.plat || null;
+    const isPlan = d.earlier ? d.status === "PLANNED" : (d.planned || d.status === "PLANNED");
+    const cls = (rel >= 0 ? (rel > 180 ? "bl" : "bl soon") : "bl gone") + (isPlan ? " planned" : "");
+    const ptag = isPlan ? '<span class="ptag">geplant</span>' : "";
+    const gsrc = d.gSrc === "delfi";   // v1.5.3: DELFI-Chip (blau) oder gtfs.de-Chip (tuerkis)
+    const gtag = d.gDelay != null ? '<span class="ptag ' + (gsrc ? "delfitag" : "gtag") + '" title="Verspätungs-Overlay: ' +
+      (gsrc ? "DELFI-Pool-Realtime (Mobilithek, clientzertifikatsverschlüsselt), Solldaten nah.sh, serverseitig aufbereitet über delfiproxy.php"
+            : "gtfs.de-Realtime (Datenbasis DELFI, CC BY 4.0), serverseitig aufbereitet über gtfsproxy.php") + '">' + (gsrc ? "DELFI " : "gtfs.de ") +
+      (d.gDelay >= 0 ? "+" : "-") + Math.round(Math.abs(d.gDelay) / 60) + " min</span>" : "";
+    const now = new Date();
+    const t = new Date(now.getTime() + rel * 1000);
+    const clock = String(t.getHours()).padStart(2, "0") + ":" + String(t.getMinutes()).padStart(2, "0");
+    const text = d.direction;
+    const clickable = true;   // geplante KVG-Zeilen sind jetzt ebenfalls klickbar: Fahrtverlauf über NAH.SH-JourneyDetails (selectTrip-Planned-Zweig)
+    const bLink = escapeHtml(v.stop.shortName) + "~" + escapeHtml(d.tripId);
+    // Folgefahrten derselben Linie (nur Stationsreiter-Übersicht): withFollow
+    // hängt unter jede Zeile die Fahrplan-Zeile „auch geplant: …“ plus ggf.
+    // Betriebsschluss-Warnung; die Suchtreffer-Zeile (renderView) ruft ohne.
+    const right = d.earlier
+      ? clock + " · vor " + Math.max(0, Math.round(-rel / 60)) + " min"
+      : (!d.planned && (d.status === "PREDICTED" || d.status === "STOPPING") &&
+         !isDB(v.stop.shortName) && rel > 0 && rel <= CD_MAX_S)
+        ? clock + " · fährt in " + cdSpan(v.fetchTs + d.actualRelativeTime * 1000) + " min"
+        : rel < 0
+          ? clock + " · abgefahren"
+          : losMin >= 0
+            ? clock + " · los in " + losMin + " min"
+            : clock + " · ab in " + Math.round(rel / 60) + " min";
+    out.push({
+      html: '<div class="blwrap"><div class="' + cls + '"' + (clickable ? ' data-bus="' + bLink + '"' : "") + ">" +
+        '<span class="dl blink' + (clickable ? '" data-buslink="' + bLink : "") + '">' + escapeHtml(d.line) + '</span>' +
+        (plat ? '<span class="plat">[' + escapeHtml(plat) + ']</span>' : '') +
+        '<span class="mqwrap"><span class="mqi blink' + (clickable ? '" data-buslink="' + bLink : "") + '">' + escapeHtml(text) + "</span></span>" +
+        // v1.6.48 + v1.6.67: KEIN 🐿️-Knopf je Abfahrtszeile - der
+        // Stations-Knopf sitzt in der Kopfzeile des Stationsreiters
+        // (data-pkgstation; von v1.6.62 bis v1.6.66 saß er im thead der Fahrt).
+        '<span class="btime">' + right + ptag + gtag + "</span></div>" +
+        (withFollow ? rowFollowHTML(v.stop.shortName, d) : "") + "</div>",
+      losMin
+    });
+  }
+  return out;
+}
+
+// ---------- Folgefahrten derselben Linie (3-Stunden-Fahrplanfenster) ----------
+// „auch geplant: HH:MM Uhr“: die nächsten Fahrten derselben Linie an derselben
+// Haltestelle, Primärquelle ist der Fahrplan (NAH.SH-Board, geplante Zeiten,
+// liefert Live-Zeiten mit, wo es sie gibt). Bei dichtem Takt Kurzform
+// („auch geplant: 14:12 Uhr, alle 10 min.“). Dazu eine Heuristik für den
+// möglichen Betriebsschluss: letzte Fahrt im 2,5-h-Fenster mit danach
+// stiller Linie, oder Lücke über 1 Stunde zwischen zwei Fahrten in den
+// Nachtstunden (korridor ca. 20 bis 5 Uhr; außen kleiner Orte früher
+// abends / Stadtlinien später nachts). Gezeigt wird es unter jeder Zeile der
+// Abfahrtsliste im Stationsreiter, im Fahrtverlauf über der „Gep./Aktuell“-
+// Kopfzeile und im aufgeklappten Verlauf jedes Bus-/Bahn-Abschnitts der
+// GEWÄHLTEN Route (jeweils an derselben Stelle: über der Kopfzeile).
+const FOLLOW_WIN_MS = 3 * 60 * 60 * 1000;     // Blick in die nächsten 3 Stunden
+const FOLLOW_CACHE_MS = 3 * 60 * 1000;         // Fahrplan ist ruhig: 3 Minuten Cache
+const FOLLOW_ERR_RETRY_MS = 60 * 1000;        // v1.6.33: nach einem Fetch-Fehler nur einmal pro Minute erneut (kein Endlos-Retry-Loop)
+const followCache = new Map();                 // key -> { ts, list, inflight, err }
+const followLocCache = new Map();              // Stationsname -> { ts, lid }   (NAH.SH-Lid)
+function followNormLine(l) {
+  return String(l || "").toLowerCase().replace(/^bus\s+/i, "").replace(/\s+/g, "").trim();
+}
+function followClock(absMs) {
+  const t = new Date(absMs);
+  return String(t.getHours()).padStart(2, "0") + ":" + String(t.getMinutes()).padStart(2, "0");
+}
+// HH:MM auf „heute“ heben; liegt die daraus gebaute Zeit mehr als 6 h in der
+// Vergangenheit, gehört sie zum Folgetag (Fahrt über Mitternacht).
+function followAnchorMs(hhmm, nowMs) {
+  const m = String(hhmm || "").match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const d = new Date(nowMs);
+  d.setHours(Number(m[1]), Number(m[2]), 0, 0);
+  let t = d.getTime();
+  if (t < nowMs - 6 * 3600 * 1000) t += 24 * 3600 * 1000;
+  return t;
+}
+// Nacht-Korridor für die Betriebsschluss-Heuristik
+function followIsNight(absMs) {
+  const h = new Date(absMs).getHours();
+  return h >= 20 || h < 5;
+}
+// Zeile 1 (rein): zukünftige Fahrten der Linie (aufsteigend) -> Text.
+// Wenige: alle Uhrzeiten. Viele: erste Uhrzeit + Takt („alle N Minuten“),
+// unruhiger Takt: Median („im Schnitt alle N Minuten“).
+function followLineHTML(entries) {
+  if (!entries || !entries.length) return "";
+  if (entries.length <= 4) {
+    const clocks = entries.map(e => followClock(e.absMs));
+    const last = clocks.pop();
+    return "auch geplant: " + (clocks.length ? clocks.join(", ") + " und " : "") + last + " Uhr";
+  }
+  const gaps = [];
+  for (let i = 1; i < Math.min(entries.length, 9); i++)
+    gaps.push(Math.round((entries[i].absMs - entries[i - 1].absMs) / 60000));
+  gaps.sort((a, b) => a - b);
+  const med = gaps[Math.floor(gaps.length / 2)];
+  const uniform = gaps[gaps.length - 1] - gaps[0] <= 1;
+  return "auch geplant: " + followClock(entries[0].absMs) + " Uhr, " +
+    (uniform ? "alle " : "im Schnitt alle ") + med + " min.";
+}
+// Zeile 2 (rein): Betriebsschluss-Heuristik über die Fahrten der Linie im
+// Fenster (seq, aufsteigend, inkl. aktueller Fahrt).
+// (a) Lücke über 60 min zwischen zwei Fahrten, wenn eine davon nachts liegt
+// (b) letzte Fahrt im 2,5-h-Fenster, danach schweigt die Linie mindestens
+//     40 min bis zum Fensterende, und sie liegt nachts -> „letzte Fahrt heute“
+function followSchlussHTML(seq, nowMs) {
+  if (!seq || !seq.length) return "";
+  for (let i = 0; i + 1 < seq.length; i++) {
+    const a = seq[i].absMs, b = seq[i + 1].absMs;
+    if (b - a > 60 * 60000 && (followIsNight(a) || followIsNight(b)))
+      return "⚠ möglicher Betriebsschluss: nach " + followClock(a) +
+        " Uhr vermutlich erst wieder " + followClock(b) + " Uhr";
+  }
+  const last = seq[seq.length - 1].absMs;
+  const winEnd = nowMs + FOLLOW_WIN_MS;
+  if (followIsNight(last) && last <= nowMs + 150 * 60000 && winEnd - last >= 40 * 60000)
+    return "⚠ möglicher Betriebsschluss: letzte Fahrt heute vermutlich " + followClock(last) + " Uhr";
+  return "";
+}
+// NAH.SH-Lid einer (auch auswärtigen) Haltestelle über LocMatch; mit
+// Koordinate wird der beste Treffer binnen 300 m gewählt, sonst der erste.
+async function followLoc(name, lat, lon) {
+  const key = String(name || "").trim();
+  if (!key) return null;
+  const c = followLocCache.get(key);
+  if (c && Date.now() - c.ts < 30 * 86400e3) return c.lid;
+  let lid = null;
+  try {
+    const res = await dbFetch([{ meth: "LocMatch",
+      req: { input: { loc: { type: "S", name: key }, field: "S" } } }]);
+    const locs = (res.svcResL && res.svcResL[0] && res.svcResL[0].res &&
+      res.svcResL[0].res.match && res.svcResL[0].res.match.locL) || [];
+    let best = null;
+    if (lat != null && lon != null && isFinite(lat) && isFinite(lon)) {
+      let bestD = 1e9;
+      for (const l of locs) {
+        const crd = l.crd || {};
+        if (!crd.x || !crd.y || !l.lid) continue;
+        const d = dist({ lat: crd.y / 1e6, lon: crd.x / 1e6 }, { lat, lon });
+        if (d < bestD) { bestD = d; best = l; }
+      }
+      if (bestD > 300) best = null;   // Treffer zu weit weg: lieber gar keinen
+    } else {
+      best = locs.find(l => l.lid && l.crd && l.crd.x) || null;
+    }
+    lid = (best && best.lid) || null;
+  } catch (e) { lid = null; }
+  followLocCache.set(key, { ts: Date.now(), lid });
+  return lid;
+}
+// Fahrplan-Board einer Haltestelle, gefiltert auf die Linie (Richtung als
+// Bevorzugung: passt keine Richtung, bleiben alle Richtungseinträge).
+async function followBoardList(lid, mask, line, dirHint) {
+  const entries = await nahshBoardEntries(lid, new Date(), mask);
+  const ln = followNormLine(line);
+  const seen = new Set(), out = [];
+  for (const e of entries || []) {
+    if (followNormLine(e.line) !== ln || seen.has(e.tripId)) continue;
+    seen.add(e.tripId);
+    out.push(e);
+  }
+  if (dirHint && out.length > 1) {
+    const same = out.filter(e => String(e.direction || "").trim() === String(dirHint).trim());
+    if (same.length && same.length < out.length) return same.sort((a, b) => a.absMs - b.absMs);
+  }
+  return out.sort((a, b) => a.absMs - b.absMs);
+}
+// Folge-Hinweise (rein) aus dem Cache: liefert { follow, schluss }-Texte und
+// stößt ggf. einen frischen Fahrplan-Fetch an (einmal je Lauf, inflight-Flag;
+// Ergebnis erscheint beim nächsten Render-Tick).
+function followHintHTML(key, fetchFn, anchorMs, exclTripId, dirHint, nowMs) {
+  nowMs = nowMs || Date.now();
+  let c = followCache.get(key) || null;
+  const fresh = !!c && !c.inflight && !c.err && Date.now() - c.ts <= FOLLOW_CACHE_MS;
+  // v1.6.33: Nach einem Fehler KEINEN sofortigen Neuversuch im selben Render-Tick -
+  // der Neuversuch lief über .finally -> renderPanels -> hier wieder Neuversuch als
+  // Endlosschleife (App-Freeze bei Fern-Stationen, deren Folgefahrten-Abruf fehlschlug).
+  const errHold = !!c && !c.inflight && !!c.err && Date.now() - c.ts < FOLLOW_ERR_RETRY_MS;
+  if (!fresh && !errHold && (!c || !c.inflight)) {
+    const prev = c || { ts: 0, list: [] };
+    prev.inflight = true;
+    followCache.set(key, prev);
+    fetchFn(dirHint).then(list => {
+      followCache.set(key, { inflight: false, ts: Date.now(), list: list || [] });
+    }).catch(() => {
+      followCache.set(key, { inflight: false, ts: Date.now(), list: (c && c.list) || [], err: true });
+    }).finally(() => { try { renderPanels(); } catch (e) {} });
+    c = prev;
+  }
+  const list = (c && c.list) || [];
+  if (!list.length) return { follow: "", schluss: "" };
+  const future = list.filter(e => e.absMs >= nowMs - 2 * 60000 && e.absMs <= nowMs + FOLLOW_WIN_MS);
+  if (!future.length) return { follow: "", schluss: "" };
+  // aktuelle Fahrt ausschließen (Trip-ID oder ±90 s um die eigene Abfahrt)
+  const others = future.filter(e => e.tripId !== exclTripId &&
+    !(anchorMs != null && Math.abs(e.absMs - anchorMs) <= 90 * 1000) && e.absMs >= nowMs);
+  // Sequenz für die Betriebsschluss-Heuristik: ALLE Fahrten im Fenster (inkl.
+  // aktueller), sie steckt sonst nirgends sauber drin
+  let seq = future.slice();
+  if (anchorMs != null && !future.some(e => Math.abs(e.absMs - anchorMs) <= 90 * 1000) &&
+      anchorMs >= nowMs - 3 * 3600 * 1000 && anchorMs <= nowMs + FOLLOW_WIN_MS)
+    seq = [{ absMs: anchorMs }].concat(seq).sort((a, b) => a.absMs - b.absMs);
+  return { follow: followLineHTML(others), schluss: followSchlussHTML(seq, nowMs) };
+}
+// Haltestelle einer KVG-/DB-Station (App-Bestand) -> Fahrplan-Folgeliste
+async function fetchTripFollow(sn, line, dirHint) {
+  let lid = null, mask = "32";
+  if (isDB(sn)) {
+    const d = dbStopOf(sn);
+    lid = d && d.lid || null;
+    mask = "31";
+  } else if (isRS(sn)) {   // v1.6.33: Fern-Station – Lid aus dem Reiter-System, alle Produkte wie ihre Abfahrtstafel
+    const m = remoteStops.get(sn);
+    lid = m && m.lid || null;
+    mask = "511";
+  } else {
+    const st = stops.find(s => s.shortName === sn);
+    lid = st ? await nahshLocFor(st) : null;
+  }
+  if (!lid) throw new Error("Haltestelle im NAH.SH-Fahrplan unbekannt");
+  return followBoardList(lid, mask, line, dirHint);
+}
+// Haltestelle eines Route-Abschnitts (beliebige NAH.SH-Haltestelle, auch
+// auswärts) -> Fahrplan-Folgeliste; Lid über LocMatch mit Koordinaten-Abgleich
+async function fetchSecFollow(sec, dirHint) {
+  const s0 = (sec.stops && sec.stops[0]) || {};
+  const mask = sec.rail ? "31" : "32";
+  const lid = await followLoc(sec.from, s0.lat, s0.lon);
+  if (!lid) throw new Error("Haltestelle im NAH.SH-Fahrplan unbekannt");
+  return followBoardList(lid, mask, sec.line, dirHint);
+}
+// Hinweis-HTML für den Fahrtverlauf im Stationsreiter (einmal je angezeigter
+// Fahrt, direkt ÜBER der „Gep./Aktuell“-Kopfzeile): 1-2 Zeilen
+function tripFollowHTML(trip, tstops) {
+  if (!trip || !trip.tripId || !trip.sn || !trip.route) return "";
+  const nowMs = Date.now();
+  const fi = trip.fromIdx != null ? trip.fromIdx : 0;
+  const anchor = followAnchorMs(((tstops || [])[fi] || {}).plannedTime, nowMs);
+  const t = followHintHTML("sn:" + trip.route + "|" + trip.sn,
+    dh => fetchTripFollow(trip.sn, trip.route, dh), anchor, trip.tripId, trip.direction, nowMs);
+  if (!t.follow && !t.schluss) return "";
+  return '<div class="followhint">' +
+    (t.follow ? "<div>" + t.follow + "</div>" : "") +
+    (t.schluss ? "<div>" + t.schluss + "</div>" : "") + "</div>";
+}
+// Hinweis-HTML für einen Bus-/Bahn-Abschnitt der gewählten Route: 1-2 Zeilen,
+// steht im aufgeklappten Verlauf direkt ÜBER der „Gep./Aktuell“-Kopfzeile
+function secFollowHTML(sec) {
+  if (!sec || sec.kind !== "jny" || !sec.line) return "";
+  const nowMs = Date.now();
+  const anchor = followAnchorMs(sec.depP || sec.dep, nowMs);
+  const t = followHintHTML("sec:" + sec.line + "|" + sec.from + "|" + (sec.rail ? "31" : "32"),
+    dh => fetchSecFollow(sec, dh), anchor, sec.jid, sec.dir, nowMs);
+  if (!t.follow && !t.schluss) return "";
+  return '<div class="followhint">' +
+    (t.follow ? "<div>" + t.follow + "</div>" : "") +
+    (t.schluss ? "<div>" + t.schluss + "</div>" : "") + "</div>";
+}
+
+// Hinweis-HTML für eine Zeile der Abfahrtsliste im Stationsreiter (unter jeder
+// Bus-/Bahn-Zeile): dieselben 1-2 Zeilen, Anker = Planzeit der Zeile.
+// Suchtreffer-Zeilen (renderView) bleiben ohne diese Hinweise.
+function rowFollowHTML(sn, d) {
+  if (!d || !d.line || d.earlier) return "";
+  const nowMs = Date.now();
+  const anchor = followAnchorMs(d.plannedTime || d.time || "", nowMs);
+  const t = followHintHTML("row:" + d.line + "|" + sn + "|" + (d.direction || ""),
+    dh => fetchTripFollow(sn, d.line, dh), anchor, null, d.direction, nowMs);
+  if (!t.follow && !t.schluss) return "";
+  return '<div class="followhint">' +
+    (t.follow ? "<div>" + t.follow + "</div>" : "") +
+    (t.schluss ? "<div>" + t.schluss + "</div>" : "") + "</div>";
+}
+
+// Sichtbare Zeile im Suchergebnis aktualisieren
+function renderView(sn, el) {
+  const v = stopViews.get(sn);
+  if (!v) return;
+  const meta = el.querySelector(".srowmeta");   // v1.4.18: Klasse der zweiten Trefferzeile
+  if (v.meters && meta) {
+    const walkMin = Math.ceil(v.meters / (WALK_SPEED_KMH * 1000 / 60));
+    const pre = isEst(sn) ? "~" : "";
+    const newText = pre + formatDist(v.meters) + " · " + pre + walkMin + " min";
+    const sztText = escapeHtml(newText) + sztWalkHTML(v.meters);
+    if (meta.innerHTML !== sztText) meta.innerHTML = sztText;
+  }
+  const info = el.querySelector(".rowinfo");
+  if (info) {
+    if (v.reloading) {
+      info.className = "rowinfo dim";
+      info.textContent = "wird aktualisiert …";
+    } else if (!v.fetched) {
+      info.className = "rowinfo dim";
+      info.textContent = "Daten werden geladen …";
+    } else if ((v.deps && v.deps.length) || (v.earlier && v.earlier.length)) {
+      const lines = busLinesHTML(v, isDB(sn) ? 21600 : null);
+      // alle Abfahrten länger als 2 Minuten weg: Station neu laden (max. alle 30 s)
+      if (!lines.length) {
+        info.className = "rowinfo dim";
+        if (v.deps && v.deps.length && !v.deps.some(depFilterOk)) {   // v1.6.60: Filter blendet alles aus
+          info.textContent = "keine " + DEP_MODE_LABEL[depFilter].toLowerCase() +
+            " in den geladenen Abfahrten (Verkehrsmittel-Filter aktiv)";
+          return;
+        }
+        if (depsReallyGone(v)) {
+          info.textContent = "alle geladenen Abfahrten sind abgefahren – lade neu …";
+          if (Date.now() - v.fetchTs > 30000) refetchStop(sn, false);
+        } else {
+          info.innerHTML = "alle geladenen Abfahrten sind abgefahren";
+        }
+        return;
+      }
+      // „früher“/„später“ gibt es nur im Stationsreiter (nach Wahl einer Station),
+      // nicht in dieser Stationsübersicht.
+      const newHTML = lines.map(l => l.html).join("");
+      // Daten altern: neu abfragen, damit Soll/Ist aktuell bleiben; läuft ein
+      // Sekunden-Countdown (Zeile „fährt in M:SS“), verkürzt auf 20 s
+      const cdLive = lines.some(l => (l.html || "").indexOf("data-cd") >= 0);
+      if (Date.now() - v.fetchTs > (cdLive ? CD_REFRESH_MS : 45000)) refetchStop(sn, false);
+      if (info.dataset.last !== newHTML) {
+        info.dataset.last = newHTML;
+        info.className = "rowinfo";
+        info.innerHTML = newHTML;
+        marqueeify(info);
+      }
+    } else if (v.fetched) {
+      info.className = "rowinfo dim";
+      info.textContent = "keine Abfahrten in den nächsten Minuten";
+    }
+  }
+}
+
+// Sichtbare Zeilen finden & befüllen (einmaliger Fetch bei erster Sichtbarkeit)
+let enrichTimer = null;
+function enrichVisible(force) {
+  clearTimeout(enrichTimer);
+  enrichTimer = setTimeout(() => {
+    const box = sugBox;
+    if (box.hidden) return;
+    const rows = [...box.querySelectorAll("div[data-sn]")];
+    for (const el of rows) {
+      const r = el.getBoundingClientRect();
+      const visible = r.bottom > -60 && r.top < (innerHeight || 800) + 60;
+      if (!visible) continue;
+      const sn = el.dataset.sn;
+      const stop = stops.find(s => s.shortName === sn);
+      if (!stop) continue;
+      const v = viewOf(sn);
+      if (v && v.meters && !force) { renderView(sn, el); continue; }
+      enrichRow(stop, false).then(() => renderView(sn, el));
+    }
+    // Ende der Liste in Sichtnähe: nächste 10 Stationen anhängen
+    if (sugRendered < sugHits.length) {
+      const last = rows[rows.length - 1];
+      if (last) {
+        const r = last.getBoundingClientRect();
+        if (r.bottom < (innerHeight || 800) + 300) renderMoreRows(SUGGEST_CHUNK_ROWS);
+      }
+    }
+  }, 60);
+}
+sugBox.addEventListener("scroll", () => enrichVisible(false));
+window.addEventListener("resize", () => enrichVisible(false));
+
+// ---------- 15-Sekunden-Ticker (Rechnen + Positionsverfolgung, keine Regel-Abrufe) ----------
+setInterval(() => {
+  // Standort geändert (GPS bewegt oder Adresse gewechselt)? -> Liste leeren & neu sortieren
+  const pos = getPos();
+  if (pos && (!lastSortPos ||
+      Math.abs(lastSortPos.lat - pos.lat) > 0.0001 ||
+      Math.abs(lastSortPos.lon - pos.lon) > 0.0001)) {
+    positionReset();
+  }
+  if (!sugBox.hidden) {
+    for (const el of sugBox.querySelectorAll("div[data-sn]")) renderView(el.dataset.sn, el);
+  }
+  if (stationPanel && !stationPanel.hidden) renderStationPanel();
+  if (busPanel && !busPanel.hidden) renderBusPanel();
+  if (routePanel && !routePanel.hidden) renderRoutePanel();   // Route-Verlauf: GPS-Balken/Uhrzeit live
+  routeNowTick();   // v1.6.20: JETZT haelt Datum/Uhrzeit in den Suchmasken aktuell
+  if (helpPanel && !helpPanel.hidden) renderHelpPanel();
+  alarmTick();
+  vehScan(false);   // Dauersuche: alle 15 s neu erkennen und neu ranken (Knopf-Schild + Dialog)
+  updateTripDot();
+  updateTripBeam();   // v1.6.11: Raum-Zeit-Strahl nach jedem Panel-Render nachstellen
+  updateRouteDots();
+  if (window.KvgNative) {
+    // Sammel-Benachrichtigungen regelmäßig frisch halten: geschlossene
+    // erscheinen wieder, Countdowns bleiben aktuell.
+    renderAlarmInd();
+    if (currentTrip && currentTrip.atIdx != null) notifyTripProgress(currentTrip.atIdx);
+  }
+}, TICK_MS);
+
+// ---------- Punkt-Ticker: wandernde Punkte gleiten kontinuierlich ----------
+// Alle 500 ms Stile nachstellen (kein Neu-Rendern der Panels); die 1-s-
+// CSS-Transition macht aus den Einzelschritten eine gleitende Bewegung.
+setInterval(() => { updateTripDot(); updateTripBeam(); updateRouteDots(); mmTick(); }, 500);   // v1.4.12: mmTick = Aktuell-Uhrzeit des MM-Reiters; v1.6.11: updateTripBeam = Raum-Zeit-Strahl
+
+// ---------- v1.6.11/v1.6.12: Automatische Echtzeit-Aktualisierung des Fahrtverlaufs
+// im Stationsreiter: Er aktualisiert seine Echtzeitdaten selbstständig – beim
+// Öffnen sofort (erster fälliger Tick nach dem Ansprechen), danach alle
+// 15 Sekunden, solange die eigene Ansicht sichtbar ist, sonst (Ansicht zu oder
+// verdeckt) alle 60 Sekunden. Eingefrorene Ansichten (❄) aktualisieren bewusst
+// NICHT; asynchrone Überlappung ist ausgeschlossen (Flag), die 5-Sekunden-
+// Sperre der manuellen ↻-Knöpfe bleibt unangetastet.
+// v1.6.12 (Timo): Die ERGEBNISSE des Route-Reiters aktualisieren sich NIE von
+// selbst – auch nicht bei laufender GPS-Quelle: Eine neue Verbindungssuche
+// läuft ausschließlich auf Anforderung (▶-Knopf, Ändern eines Steuer-Elements
+// oben im Reiter oder ↻). Der Stationsreiter oben läuft unverändert weiter.
+const RT_AUTO_VIS_MS = 15000, RT_AUTO_BG_MS = 60000;
+const rtAutoState = { trip: { next: 0 }, tripRun: false };
+function rtAutoDue(st, vis) {
+  const now = Date.now();
+  if (st.next > now) return false;
+  st.next = now + (vis ? RT_AUTO_VIS_MS : RT_AUTO_BG_MS);
+  return true;
+}
+setInterval(() => {
+  const now = Date.now();
+  // --- Stationsreiter: Fahrtverlauf der offenen Fahrt ---
+  if (!rtAutoState.tripRun) {
+    const tripVis = !!(busPanel && !busPanel.hidden && currentBus && currentBus.tripOpen !== false &&
+      currentTrip && currentTrip.sn && currentTrip.tripId && currentTrip.tripId === currentBus.tripId);
+    const tripLive = tripVis || !!(currentTrip && currentTrip.sn && currentTrip.tripId &&
+      currentBus && currentBus.tripOpen !== false);   // verdeckt: Daten frisch halten (❄ bleibt draußen)
+    if (tripLive && rtAutoDue(rtAutoState.trip, tripVis)) {
+      rtAutoState.tripRun = true;
+      const sn = currentTrip.sn, tripId = currentTrip.tripId;
+      Promise.resolve((isDB(sn) || isRS(sn)) ? selectTrip(sn, tripId, true) : refetchTripRealtime(sn, tripId))
+        .catch(() => {})
+        .finally(() => { rtAutoState.tripRun = false; });
+    }
+  }
+}, 1000);
+
+// ---------- Globaler Aktualisieren-Knopf ----------
+// ---------- Lauftext für überlaufende Zeilen ----------
+function marqueeify(container) {
+  const els = container.querySelectorAll(".mqi");
+  for (const el of els) {
+    if (el.dataset.mq) continue;
+    requestAnimationFrame(() => {
+      const parent = el.parentElement;   // .mqwrap: nur die Richtung läuft,
+      if (!parent) return;                // Linie/Steig und Zeit bleiben fest
+      const maxW = parent.clientWidth - parseFloat(getComputedStyle(parent).paddingLeft || 0);
+      const w = el.scrollWidth;
+      if (w <= maxW || w === 0) return;   // passt: kein Lauftext
+      el.dataset.mq = "1";
+      const overflow = w - maxW + 8;
+      const visibleChars = Math.max(Math.round(maxW / (w / (el.textContent.length || 1))), 4);
+      const hold = Math.max(visibleChars * 0.05, 1.2);        // Verweildauer links/rechts
+      const run = overflow / 40;                               // Laufzeit bei 40 px/s
+      const total = hold + run + hold;
+      el.animate([
+        { transform: "translateX(0)", offset: 0 },
+        { transform: "translateX(0)", offset: hold / total },
+        { transform: "translateX(-" + overflow + "px)", offset: (hold + run) / total },
+        { transform: "translateX(-" + overflow + "px)", offset: 1 }
+      ], { duration: total * 1000, iterations: Infinity });
+    });
+  }
+}
+
+// ---------- Schriftgrößen-Regler ----------
+// zoom skaliert die gesamte App einheitlich (auch px-Größen). Die Kopfzeile
+// (und damit der Slider selbst) wird gegenzoomt: Der Regler behält während
+// des Ziehens seine Größe und Position bei und zuckt nicht unter dem Finger.
+const fontSlider = document.getElementById("fontSlider");
+let curFontScale = 1;   // aktuelle Schriftgroesse (zoom)
+// v1.4.16: Alle Knöpfe der Leiste haben exakt die Breite der Knöpfe der obersten
+// Zeile (--bbw in der .bigbtn-Regel); eine nicht ganz gefüllte Zeile sitzt mittig
+// (justify-content: center). Gezaehlt wird, wie viele Knöpfe bei der Mindestbreite
+// 64 px in eine Zeile passen; die gemeinsame Zeilenbreite ist dann die Breite JE KNOPFS.
+function updateBigBtnsLayout() {
+  const bb = document.getElementById("bigbtns");
+  if (!bb || !bb.children.length) return;
+  const W = bb.clientWidth;
+  if (W <= 40) return;   // Layout noch nicht sichtbar oder unsinnig schmal
+  const kids = bb.children.length;
+  const perRow = Math.max(1, Math.min(kids, Math.floor((W + BB_GAP_PX) / (BB_MIN_PX + BB_GAP_PX))));
+  bb.style.setProperty("--bbw", ((W - (perRow - 1) * BB_GAP_PX) / perRow).toFixed(2) + "px");
+}
+window.addEventListener("resize", updateBigBtnsLayout);
+const applyFontScale = v => {
+  curFontScale = v;
+  document.body.style.zoom = String(v);
+  const h = document.querySelector(".wrap > header");
+  if (h) h.style.zoom = String(1 / v);
+  updateBigBtnsLayout();
+};
+fontSlider.addEventListener("input", () => {
+  applyFontScale(Number(fontSlider.value));
+  try { localStorage.setItem("kvg-font", fontSlider.value); } catch (e) {}
+});
+try {
+  const saved = localStorage.getItem("kvg-font");
+  if (saved) {
+    fontSlider.value = saved;
+    applyFontScale(Number(saved));
+  }
+} catch (e) {}
+
+// Gesicherte Startadresse wiederherstellen (wurde mit selectAddr gesichert;
+// auch Grundlage für den Zustands-Export in die Android-App)
+try {
+  const ad = JSON.parse(localStorage.getItem("kvg-addr") || "null");
+  if (ad && isFinite(ad.lat) && isFinite(ad.lon) && ad.label) {
+    addrPos = { lat: ad.lat, lon: ad.lon, label: ad.label, gps: !!ad.gps };
+    renderAddrChip();
+    locBtn.classList.add("disabled");
+  }
+} catch (e) {}
+
+// Gesicherte Reiter wiederherstellen: pro Reiter die Kette aus Haltestelle
+// und ggf. gewählter Buslinie inkl. Fahrtverlauf öffnen (z. B. nach Import).
+// Seit v1.5.6 komplett: Stations-, Route- UND MM-Reiter (Micromobility) samt
+// letztem aktiven Reiter, alles aus kvg-view.
+try {
+  const sv = JSON.parse(localStorage.getItem("kvg-view") || "null");
+  const openOne = (sn, bus, tripsArr) => {
+    const list = (Array.isArray(tripsArr) && tripsArr.length) ? tripsArr : (bus ? [bus] : []);
+    if (!list.length) { selectStop(sn); return; }
+    for (const tb of list) if (tb && tb.tripId) selectBus(sn, tb.tripId);
+    if (bus && bus.tripId) {
+      selectBus(sn, bus.tripId);
+      if (bus.tripOpen) {
+        // Abfahrten der Station abwarten (DB braucht die geplante Zeit der
+        // Fahrt, um den Verlauf eindeutig zuzuordnen), dann Verlauf laden.
+        let tries = 0;
+        const t = setInterval(() => {
+          tries++;
+          if (((viewOf(sn) || {}).deps) || tries > 40) {   // max. ~12 s
+            clearInterval(t);
+            if (currentBus && currentBus.sn === sn && currentBus.tripId === bus.tripId)
+              selectTrip(sn, bus.tripId, true);
+          }
+        }, 300);
+      }
+    } else selectStop(sn);
+  };
+  if (sv && Array.isArray(sv.tabs) && sv.tabs.length) {
+    sv.tabs.forEach(t => {
+      if (t.sn && isRS(t.sn)) {   // v1.5.0: Fern-Stations-Reiter (ohne Fahrten-Unter-Reiter)
+        if (t.remote || remoteStops.get(t.sn)) rsRestoreTab(t);
+      } else if (t.sn && stops.find(s => s.shortName === t.sn)) {
+        openOne(t.sn, t.bus, t.trips);
+        const tb = tabs.find(x => x.sn === t.sn);
+        if (tb) { if (t.name) tb.name = t.name; if (t.uid) tb.uid = t.uid; }   // Name + UID (Reihenfolge) übernehmen
+      }
+    });
+  } else if (sv && sv.sn && stops.find(s => s.shortName === sv.sn)) {
+    openOne(sv.sn, sv.bus);   // altes Format (einzelner Reiter, v1.0.10)
+  }
+  if (sv && Array.isArray(sv.rtabs)) {
+    // parallele Route-Reiter: seit v1.6.23 MIT Inhalt (Treffer, gewaehlte
+    // Verbindung, offene Verlaeufe, Fehler). Signatur -> Treffer-Objekt,
+    // secOpen stellt die auf-/zugeklappten Verlaeufe wieder her. Altes Format:
+    // Start/Ziel steht wieder, Suche laeuft beim Antippen (altes Verhalten).
+    for (const rt of (sv.rtabs || [])) {
+      if (!rt || !rt.sel || !rt.sel.start || !rt.sel.dest) continue;
+      const cons = (Array.isArray(rt.cons) ? rt.cons : []).filter(c => c && Array.isArray(c.secs));
+      const chosen = [];
+      for (const chS of (Array.isArray(rt.chosen) ? rt.chosen : [])) {
+        if (!chS || !chS.sig) continue;
+        const con = cons.find(c => { try { return routeSig(c) === chS.sig; } catch (e) { return false; } });
+        if (con) chosen.push({ sig: chS.sig, con: con,
+          secOpen: (Array.isArray(chS.secOpen) && chS.secOpen.length === con.secs.length) ? chS.secOpen : con.secs.map(() => false),
+          at: [], prog: [] });
+      }
+      routeTabs.push({ uid: rt.uid || newTabUid(), name: rt.name || "", sel: rt.sel,
+        cons: cons, chosen: chosen,
+        sub: (rt.sub != null && chosen[rt.sub]) ? rt.sub : -1,
+        err: rt.err || null, loading: false,
+        searched: !!(rt.searched && cons.length), searching: null,
+        topOpen: true, subOpen: true, fold: false, frozen: false, cachedTop: "", cachedSub: "" });
+    }
+    if (Array.isArray(sv.ord) && sv.ord.length) barOrd = sv.ord.slice();   // gemeinsame Reihenfolge
+  }
+  if (sv && Array.isArray(sv.mmtabs)) {   // v1.5.6: MM-Reiter samt uebernommenen Routen wiederherstellen
+    for (const mt of sv.mmtabs) {
+      if (!mt || typeof mt !== "object") continue;
+      const routes = (Array.isArray(mt.routes) ? mt.routes : [])
+ 
