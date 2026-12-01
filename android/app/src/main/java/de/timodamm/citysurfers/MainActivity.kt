@@ -594,6 +594,19 @@ class MainActivity : Activity() {
  */
 class NativeBridge(private val act: Activity) {
 
+    // v1.6.80 (Timo-Wunsch): Aussagekraeftige Symbole je Alarm-Art in der
+    // Android-Meldeleiste, abgeleitet von den Tieren der Seite: Eule = Wecker
+    // (Stations-Alarme), Brieftaube = Finde-nach-Hause, Eichhoernchen =
+    // Abfahrts-Alarme. Die Seite kann je syncAlarms-Eintrag ein "icon"-Feld
+    // schicken ("owl"/"dove"/"squirrel"); ohne das entscheidet der bekannte
+    // Key der Sammel-Nachricht.
+    private fun alarmSmallIcon(kind: String, key: String): Int = when {
+        kind == "owl" || (kind.isEmpty() && key == "wecker-gesamt") -> R.drawable.ic_alarm_owl
+        kind == "dove" -> R.drawable.ic_alarm_dove
+        kind == "squirrel" || (kind.isEmpty() && key == "eichhoernchen") -> R.drawable.ic_alarm_squirrel
+        else -> android.R.drawable.ic_lock_idle_alarm
+    }
+
     private fun getVibrator(): android.os.Vibrator? {
         return try {
             val v = if (Build.VERSION.SDK_INT >= 31)
@@ -698,7 +711,7 @@ class NativeBridge(private val act: Activity) {
                     android.app.Notification.Builder(act, "weckerliste")
                 else @Suppress("DEPRECATION") android.app.Notification.Builder(act)
                 b.apply {
-                    setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                    setSmallIcon(alarmSmallIcon(a.optString("icon"), key))   // v1.6.80: Eule/Taube/Eichhoernchen je Alarm-Art
                     setContentTitle(a.optString("title"))
                     setContentText(a.optString("text"))
                     // v1.6.54 (Timo-Wunsch 27.11.2026): BigText statt Inbox-Liste -
@@ -778,7 +791,8 @@ class NativeBridge(private val act: Activity) {
                 android.app.Notification.Builder(act, chId)
             else @Suppress("DEPRECATION") android.app.Notification.Builder(act)
             b.apply {
-                setSmallIcon(android.R.drawable.ic_dialog_map)
+                setSmallIcon(if (chId == "hinweise") R.drawable.ic_alarm_dove   // v1.6.80: Brieftaube fuer die Finde-nach-Hause-Hinweise
+                    else android.R.drawable.ic_dialog_map)
                 setContentTitle(title)
                 setContentText(text)
                 // v1.6.54: BigText statt Inbox-Liste - Zeilen brechen um statt mit "..." gekuerzt zu werden

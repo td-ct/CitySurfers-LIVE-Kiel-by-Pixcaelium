@@ -67,7 +67,7 @@ class AlarmLocService : Service() {
             Notification.Builder(this, CHANNEL) else Notification.Builder(this)
         b.setContentTitle("🦉 Eulen-Alarm aktiv")
             .setContentText("GPS-Überwachung der Abstands-Wecker läuft (auch bei ausgeschaltetem Display).")
-            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setSmallIcon(de.timodamm.citysurfers.R.drawable.ic_alarm_owl)   // v1.6.80: Eulen-Symbol statt generischem Standort-Symbol
             .setOngoing(true)
             .setPriority(Notification.PRIORITY_MIN)
         startForeground(NOTIF_ID, b.build())

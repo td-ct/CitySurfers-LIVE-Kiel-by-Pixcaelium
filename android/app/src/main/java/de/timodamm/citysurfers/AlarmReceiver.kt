@@ -127,7 +127,7 @@ class AlarmReceiver : BroadcastReceiver() {
                 Notification.Builder(context)
             }
             builder.apply {
-                setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                setSmallIcon(de.timodamm.citysurfers.R.drawable.ic_alarm_owl)   // v1.6.80: Eulen-Symbol, das Laeuten gehoert zum Wecker-Alarm
                 setContentTitle("⏰ $name")
                 setContentText("Bus/Zug fährt gleich ab! Zum Beenden in der App ⏰ antippen.")
                 setContentIntent(open)
