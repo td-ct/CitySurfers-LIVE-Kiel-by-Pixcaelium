@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 /**
- * delfirouting.php - v0.2.16
+ * delfirouting.php - v0.2.18
  * Eigenes deutschlandweites OEPNV-Routing (Tuer zu Tuer) aus DELFI-Fahrplandaten.
  * Primaerquelle ist das DODP-Gesamtdeutschland-Zip (opendata-oepnv.de,
  * Soll-Daten bis ca. 31.3.2027, einmaliger Vollbau mit 128-Tage-Bitmasken je
@@ -11,6 +11,20 @@ declare(strict_types=1);
  * Zubringer-/Ziellaeufe OSRM-geroutet (FOSSGIS, Fallback Luftlinie 1,3x mit
  * 5 km/h), Modi &vm=walk|bike|ebike|scoot (17/22/18 km/h, +2 min Handhabung).
  *
+ * v0.2.18 Ergebnis-Cache (3.12.2026, Timo: spuerbare Beschleunigung der
+ *   Routen-Abfragen; Abschaetzung vorab besprochen, Schritt 1 von 3): Der
+ *   komplette Routen-?from/&to/-Request wird nach erfolgreichem Lauf gecacht
+ *   (nur ok:true, ohne dbg), Schluessel aus from|to|depMin|walk|limit|vm +
+ *   IndexTag + DFR_V (Neubau/Bump invalidiert automatisch), TTL 10 min.
+ *   Zwei Ebenen, Failsafe-Prinzip: Der Cache ist NIE Quelle der Wahrheit,
+ *   nur abgeleitete Beschleunigung; jeder Fehler fuehrt zum stillen
+ *   Pass-Through auf den normalen Wellen-Lauf. (1) APCu als schnelle
+ *   Shared-Memory-Schicht, falls die Extension vorhanden und aktiv ist;
+ *   (2) Datei-Cache delfidata/dfrouting/rcache/xx/<key>.json als immer
+ *   verfuegbare Schicht. Treffer melden "cached":1; die eingefrorenen
+ *   Echtzeit-Delays altern maximal TTL. dbg-Antworten und Fehler (err,
+ *   noconns, timeout) werden nicht gecacht. Spaeter moeglich (Schritt 2/3,
+ *   erst messen): APCu-Blockcache fuer dprof/tprof-Fenster und SQLite/WAL.
  * v0.2.14 Tages-Anfragen im Budget (Timo 25.11.2026: Alex->Potsdam ging
  *   ueber VBB, delfirouting aber NICHT; auch tagsueber generell 25-s-Timings
  *   bzw. 502). Diagnose per &dbg=1: Nachts konvergiert die Welle frueh
@@ -322,7 +336,7 @@ declare(strict_types=1);
  * PHP pack:route N/V/n/v/P/g == Python struct '>I'/'<I'/'<H'/'<Q'/'<f'.
  */
 
-const DFR_V          = 'delfirouting 0.2.17';
+const DFR_V          = 'delfirouting 0.2.18';
 const DFR_TT_URL     = '';            /* DODP opendata-oepnv.de-Link (spaeter) */
 const DFR_RT_URL     = 'https://realtime.gtfs.de/realtime-free.pb';
 const DFR_DODP_FRESH = 1814400;       /* DODP-Zip zaehlt 21 Tage als frisch */
@@ -3051,6 +3065,20 @@ function dfr_query_run(array $q): void {
             ->format('H') * 60 +
             (int)(new DateTimeImmutable('now', new DateTimeZone('Europe/Berlin')))->format('i');
     }
+    /* v0.2.18: Ergebnis-Cache (nur ohne dbg; err/Fehler werden nie gecacht) */
+    $rcKey = null;
+    if (!isset($q['dbg']))
+        $rcKey = dfr_rc_key($from, $to, $depMin, $walk, $limit, $vm, $ix->day);
+    if ($rcKey !== null) {
+        $hit = dfr_rc_get($rcKey);
+        if ($hit !== null) {
+            $hit['cached'] = 1;
+            $hit['v'] = DFR_V;                       /* immer frisch melden */
+            $hit['day'] = $ix->day;
+            $hit['ms'] = (int)round((microtime(true) - $t0) * 1000);
+            dfr_out($hit);
+        }
+    }
     $delays = [];
     $rt = 0;
     $rtSrc = '';
@@ -3115,7 +3143,71 @@ function dfr_query_run(array $q): void {
         $out['day0'] = $ix->day0;
         $out['valid_until'] = $ix->validUntil;
     }
+    if ($rcKey !== null) dfr_rc_put($rcKey, $out);   /* v0.2.18: nur ok:true */
     dfr_out($out);
+}
+
+/* ============================== v0.2.18 ERGEBNIS-CACHE ============== */
+/* Schluessel: alle Parameter + IndexTag + DFR_V. Fehlschlag = null (dann
+ * laeuft die Anfrage einfach unveraendert durch, Failsafe ohne Datei). */
+function dfr_rc_key(string $from, string $to, ?int $depMin, int $walk,
+    int $limit, string $vm, string $day): string {
+    return md5($from . '|' . $to . '|' . ($depMin ?? -1) . '|' . $walk . '|'
+        . $limit . '|' . $vm . '|' . $day . '|' . DFR_V);
+}
+
+/* Treffer: komplettes Ergebnis-Array, sonst null. APCu zuerst, dann Datei. */
+function dfr_rc_get(string $k): ?array {
+    try {
+        if (function_exists('apcu_fetch') && @ini_get('apc.enabled')) {
+            $a = @apcu_fetch('dfr_rc:' . $k);
+            if (is_array($a)) return $a;
+        }
+        $p = dfr_base() . '/rcache/' . substr($k, 0, 2) . '/' . $k . '.json';
+        if (!@is_file($p)) return null;
+        if ((@filemtime($p) ?: 0) + DFR_RC_TTL < time()) {
+            @unlink($p);                    /* abgelaufen: gleich mit entfernen */
+            return null;
+        }
+        $j = @file_get_contents($p);
+        if ($j === false || $j === '') return null;
+        $a = @json_decode($j, true);
+        if (!is_array($a) || !isset($a['ok'])) {
+            @unlink($p);                    /* korrupt: weg damit, neu rechnen */
+            return null;
+        }
+        return $a;
+    } catch (Throwable $e) {
+        return null;                        /* Failsafe: still weiter */
+    }
+}
+
+/* Speichern: APCu (TTL) + atomare Datei (tmp+rename). Fehler = egal. */
+function dfr_rc_put(string $k, array $out): void {
+    try {
+        $j = @json_encode($out, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        if ($j === false) return;
+        if (function_exists('apcu_store') && @ini_get('apc.enabled')) {
+            @apcu_store('dfr_rc:' . $k, $out, DFR_RC_TTL);
+        }
+        $d = dfr_base() . '/rcache/' . substr($k, 0, 2);
+        if (!@is_dir($d)) @mkdir($d, 0755, true);
+        $p = $d . '/' . $k . '.json';
+        $t = $p . '.' . substr(md5((string)mt_rand()), 0, 8) . '.tmp';
+        if (@file_put_contents($t, $j) !== false) {
+            @rename($t, $p);
+        } else {
+            @unlink($t);
+            return;
+        }
+        if (@mt_rand(0, 200) === 0) {       /* nebenlaeufig-arme Muell-Sammlung */
+            $cut = time() - DFR_RC_TTL - 60;
+            foreach (@glob($d . '/*.json') ?: [] as $f)
+                if ((@filemtime($f) ?: 0) < $cut) @unlink($f);
+        }
+    } catch (Throwable $e) {
+        /* Failsafe: Cache-Schreibfehler duerfen den Request nie stoeren */
+    }
 }
 
 /* ============================================================== MAIN */
