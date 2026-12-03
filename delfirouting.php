@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 /**
- * delfirouting.php - v0.2.18
+ * delfirouting.php - v0.2.19
  * Eigenes deutschlandweites OEPNV-Routing (Tuer zu Tuer) aus DELFI-Fahrplandaten.
  * Primaerquelle ist das DODP-Gesamtdeutschland-Zip (opendata-oepnv.de,
  * Soll-Daten bis ca. 31.3.2027, einmaliger Vollbau mit 128-Tage-Bitmasken je
@@ -11,6 +11,11 @@ declare(strict_types=1);
  * Zubringer-/Ziellaeufe OSRM-geroutet (FOSSGIS, Fallback Luftlinie 1,3x mit
  * 5 km/h), Modi &vm=walk|bike|ebike|scoot (17/22/18 km/h, +2 min Handhabung).
  *
+ * v0.2.19 Dispatch-Fix (3.12.2026, Timo-Fund live): Die v0.2.17er Modus-
+ *   Erkennung schaltete bei JEDEM dep-Parameter auf den Abfahrts-Board-
+ *   Modus, also auch bei Routen-Queries mit dep=HH:MM, die dann als
+ *   dep=lat,lon-Koordinate abgewiesen wurden ('dep muss lat,lon sein').
+ *   Fix: dep-Board nur noch ohne from/to; from/to-Queries haben Vorrang.
  * v0.2.18 Ergebnis-Cache (3.12.2026, Timo: spuerbare Beschleunigung der
  *   Routen-Abfragen; Abschaetzung vorab besprochen, Schritt 1 von 3): Der
  *   komplette Routen-?from/&to/-Request wird nach erfolgreichem Lauf gecacht
@@ -336,7 +341,7 @@ declare(strict_types=1);
  * PHP pack:route N/V/n/v/P/g == Python struct '>I'/'<I'/'<H'/'<Q'/'<f'.
  */
 
-const DFR_V          = 'delfirouting 0.2.18';
+const DFR_V          = 'delfirouting 0.2.19';
 const DFR_TT_URL     = '';            /* DODP opendata-oepnv.de-Link (spaeter) */
 const DFR_RT_URL     = 'https://realtime.gtfs.de/realtime-free.pb';
 const DFR_DODP_FRESH = 1814400;       /* DODP-Zip zaehlt 21 Tage als frisch */
@@ -3233,7 +3238,10 @@ function dfr_rc_put(string $k, array $out): void {
     elseif (isset($q['probe'])) $mode = 'probe';
     elseif (isset($q['diag'])) $mode = 'diag';
     elseif (isset($q['trip'])) $mode = 'trip';   /* v0.2.11: ganzer Lauf einer Fahrt */
-    elseif (isset($q['dep'])) $mode = 'dep';    /* v0.2.17: Abfahrts-Board */
+    elseif (isset($q['dep']) && !isset($q['from']) && !isset($q['to']))
+        $mode = 'dep';   /* v0.2.17: Abfahrts-Board; v0.2.19: NUR ohne
+                            from/to, sonst verschluckt er Routen-Queries
+                            mit dep=HH:MM (Timo-Fund live, 3.12.2026) */
 
     /* v0.2.3: Fatale Fehler (TypeError/ValueError/Exception usw.) vorher wurden
      * zum leeren HTTP 500 (display_errors aus); sie kommen jetzt als JSON
