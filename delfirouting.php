@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 /**
- * delfirouting.php - v0.2.19
+ * delfirouting.php - v0.2.20
  * Eigenes deutschlandweites OEPNV-Routing (Tuer zu Tuer) aus DELFI-Fahrplandaten.
  * Primaerquelle ist das DODP-Gesamtdeutschland-Zip (opendata-oepnv.de,
  * Soll-Daten bis ca. 31.3.2027, einmaliger Vollbau mit 128-Tage-Bitmasken je
@@ -11,6 +11,14 @@ declare(strict_types=1);
  * Zubringer-/Ziellaeufe OSRM-geroutet (FOSSGIS, Fallback Luftlinie 1,3x mit
  * 5 km/h), Modi &vm=walk|bike|ebike|scoot (17/22/18 km/h, +2 min Handhabung).
  *
+ * v0.2.20 Lauf-Bein-Fixes (4.12.2026, Timo-Fund live Suchsdorf): (1)
+ *   transfers.txt-Parent-Paare tragen Puffer-Gehzeiten (3 min fuer 7 m
+ *   Suchsdorf->Suchsdorf); wenn beide Stops Koordinaten haben, deckelt die
+ *   echte Luftlinien-Gehzeit (x1,3, 5 km/h) den Tabellenwert, Wellen-Kosten
+ *   und Bein-Anzeige konsistent. (2) Aneinandergrenzende Lauf-Beine werden
+ *   in der Rekonstruktion verschmolzen: Zubringer Start->Suchsdorf (25 min)
+ *   + 7-m-Transfer Suchsdorf->Suchsdorf erschienen als ZWEI Beine, obwohl es
+ *   EIN Lauf ist; Reihenfolge und Zeiten unveraendert, nur Darstellung.
  * v0.2.19 Dispatch-Fix (3.12.2026, Timo-Fund live): Die v0.2.17er Modus-
  *   Erkennung schaltete bei JEDEM dep-Parameter auf den Abfahrts-Board-
  *   Modus, also auch bei Routen-Queries mit dep=HH:MM, die dann als
@@ -341,7 +349,7 @@ declare(strict_types=1);
  * PHP pack:route N/V/n/v/P/g == Python struct '>I'/'<I'/'<H'/'<Q'/'<f'.
  */
 
-const DFR_V          = 'delfirouting 0.2.19';
+const DFR_V          = 'delfirouting 0.2.20';
 const DFR_TT_URL     = '';            /* DODP opendata-oepnv.de-Link (spaeter) */
 const DFR_RT_URL     = 'https://realtime.gtfs.de/realtime-free.pb';
 const DFR_DODP_FRESH = 1814400;       /* DODP-Zip zaehlt 21 Tage als frisch */
@@ -2141,10 +2149,27 @@ function dfr_cell_band(DfrIdx $ix, int $la, int $lo): array {
 function dfr_trans_near(DfrIdx $ix, int $stopNr): array {
     if (isset($ix->transCache[$stopNr])) return $ix->transCache[$stopNr];
     $out = [];
-    foreach (dfr_trans_block($ix, $stopNr) as [$b2, $m]) {
-        if ($b2 !== $stopNr) $out[$b2] = [$m, null];   /* v0.2.12: [min, meter] */
-    }
     $ll = dfr_stop_ll($ix, $stopNr);
+    foreach (dfr_trans_block($ix, $stopNr) as [$b2, $m]) {
+        if ($b2 !== $stopNr) {
+            /* v0.2.20: Parent-Paare aus transfers.txt tragen Puffer-Gehzeiten
+             * (Timo-Fund 4.12.2026: 3 min fuer 7 m Suchsdorf->Suchsdorf).
+             * Wenn beide Stops Koordinaten haben, deckelt die echte
+             * Luftlinien-Gehzeit (x1,3, 5 km/h) den Tabellenwert. */
+            if ($ll !== null) {
+                $bl = dfr_stop_ll($ix, $b2);
+                if ($bl !== null) {
+                    $d2 = dfr_dist_m($ll[0], $ll[1], $bl[0], $bl[1]);
+                    $wm2 = dfr_walkmin($d2);
+                    if ($wm2 < $m) {
+                        $out[$b2] = [$wm2, (int)round($d2)];
+                        continue;
+                    }
+                }
+            }
+            $out[$b2] = [$m, null];   /* v0.2.12: [min, meter] */
+        }
+    }
     if ($ll !== null) {
         $band = dfr_cell_band($ix, (int)floor($ll[0] * 10), (int)floor($ll[1] * 10));
         $la = $ll[0]; $lo = $ll[1];
@@ -2804,6 +2829,26 @@ function dfr_route(DfrIdx $ix, float $fLa, float $fLo, float $tLa, float $tLo,
                 $arrMin += $mm;
             }
         }
+        /* v0.2.20: Aneinandergrenzende Lauf-Beine verschmelzen (Timo-Fund
+         * 4.12.2026: Zubringer Start->Suchsdorf + 7-m-Transfer
+         *  Suchsdorf->Suchsdorf erschienen als ZWEI Beine). Reihenfolge und
+         *  Zeiten unveraendert, nur die Bein-Darstellung. */
+        $mg = [];
+        foreach ($legs as $lg) {
+            $n2 = count($mg);
+            if ($lg['k'] === 'walk' && $n2 > 0 && $mg[$n2 - 1]['k'] === 'walk') {
+                $pv = $mg[$n2 - 1];
+                $pv['to'] = $lg['to'];
+                $pv['mins'] = (int)$pv['mins'] + (int)$lg['mins'];
+                $pv['dist'] = ($lg['dist'] ?? null) !== null
+                    ? (int)(($pv['dist'] ?? 0) + (int)$lg['dist'])
+                    : ($pv['dist'] ?? null);
+                $mg[$n2 - 1] = $pv;
+            } else {
+                $mg[] = $lg;
+            }
+        }
+        $legs = $mg;
         $depL = null;
         foreach ($legs as $lg) if ($lg['k'] === 'jny') { $depL = $lg['dep']; break; }
         if ($depL === null) $depL = dfr_min2hm($depMin);
