@@ -1,0 +1,1648 @@
+ nötigenfalls ein, wartet auf
+// ein gutes Signal, Abbrechen schaltet es danach wieder aus).
+posBtn.addEventListener("click", () => {
+  gpsBtnClick("addr", addrPos && addrPos.gps ? addrPos : null);   // grau: GPS als Startpunkt übernehmen, gelb: neu orten, grün: GPS aus
+});
+
+// ---------- Adresssuche (Alternative ohne GPS) ----------
+const addrSearch = document.getElementById("addrSearch");
+const addrSug = document.getElementById("addrSug");
+const addrChip = document.getElementById("addrChip");
+let addrTimer = null;
+let addrResults = [];
+
+addrSearch.addEventListener("input", () => {
+  clearTimeout(addrTimer);
+  updateAddrClear();   // ✕ sofort zeigen, sobald etwas im Feld steht
+  if (addrPos && addrPos.gps) clearAddr(false);   // Texteingabe deaktiviert den GPS-Start (Text bleibt)
+  const q = addrSearch.value.trim();
+  addrSearch._loc = null;
+  if (q.length < ADDR_MIN_CHARS) { addrSug.hidden = true; return; }
+  // Koordinaten/Locator/Karten-Link: lokal erkannt, keine Adressabfrage nötig
+  const loc = parseLocText(q);
+  if (loc) {
+    addrSearch._loc = loc;
+    addrResults = [];
+    addrSug.innerHTML = '<div data-coord="1"><span>📍 ' + escapeHtml(loc.label) + "</span>" +
+      '<span class="atype">erkannt – Enter oder Antippen übernimmt als Standort</span></div>';
+    addrSug.hidden = false;
+    return;
+  }
+  addrTimer = setTimeout(() => searchAddress(q), ADDR_DEBOUNCE_MS);
+});
+addrSearch.addEventListener("keydown", e => {
+  if (e.key === "Escape") addrSug.hidden = true;
+  if (e.key === "Enter") {
+    if (addrSearch._loc) { selectCoord(addrSearch._loc); return; }
+    if (addrResults.length && !addrSug.hidden) selectAddr(0);
+    else loginAddr();
+  }
+});
+document.addEventListener("click", e => {
+  if (!e.target.closest("#addrBox")) addrSug.hidden = true;
+});
+
+// ---------- Koordinaten, Locator & Karten-Links erkennen (viele Formate) ----------
+// Akzeptiert: Dezimalgrad (54.32, 10.13 / 54,3232 10,135 / N54.32 E10.13),
+// Grad/Minuten/Sekunden (54°19'18"N 10°08'06"E), Maidenhead-/QTH-Locator (JO49sk),
+// Plus Codes (OLC, auch kurz mit Kiel-Bezug), geo:-URIs sowie Links von Google Maps,
+// Apple Karten, Bing, OpenStreetMap, HERE und Yandex.
+function mkPos(lat, lon, label) {
+  lat = Number(lat); lon = Number(lon);
+  if (!isFinite(lat) || !isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+  return { lat, lon, label: label + " " + lat.toFixed(5) + ", " + lon.toFixed(5) };
+}
+function dmsVal(d, m, s) {
+  return Number(d) + (Number(m) || 0) / 60 + (Number(s) || 0) / 3600;
+}
+function decodeMaidenhead(mh) {
+  const s = mh.toUpperCase();
+  if (!/^[A-R]{2}\d{2}(?:[A-X]{2}(?:\d{2})?)?$/.test(s)) return null;
+  const A = c => c.charCodeAt(0) - 65;
+  let lon = A(s[0]) * 20 - 180, lat = A(s[1]) * 10 - 90;
+  lon += Number(s[2]) * 2; lat += Number(s[3]);
+  if (s.length >= 6) { lon += (s.charCodeAt(4) - 65) * 5 / 60; lat += (s.charCodeAt(5) - 65) * 2.5 / 60; }
+  if (s.length === 8) { lon += Number(s[6]) * 5 / 1440; lat += Number(s[7]) * 2.5 / 1440; }
+  // Mittelpunkt des Rasters
+  if (s.length === 4) { lon += 1; lat += 0.5; }
+  else if (s.length === 6) { lon += 5 / 120; lat += 2.5 / 120; }
+  else { lon += 5 / 2880; lat += 2.5 / 2880; }
+  return { lat, lon, label: "Locator " + s };
+}
+function decodeOLC(code) {
+  const base = "23456789CFGHJMPQRVWX";
+  let c = code.toUpperCase().replace(/\s/g, "");
+  const plus = c.indexOf("+");
+  if (plus < 0) return null;
+  c = c.replace(/\+/g, "");
+  if (c.length < 2 || c.length % 2 || c.length > 10) return null;
+  // kurzer Code (z. B. "84V2+XQ"): Bezug Kiel (9F6G …) voranstellen
+  if (plus < 8) c = "9F6G".slice(0, 8 - plus) + c;
+  const res = [20, 1, 0.05, 0.0025, 0.000125];
+  let lat = -90, lon = -180;
+  const pairs = c.length / 2;
+  for (let i = 0; i < pairs; i++) {
+    const dl = base.indexOf(c[2 * i]), dg = base.indexOf(c[2 * i + 1]);
+    if (dl < 0 || dg < 0) return null;
+    lat += dl * res[i]; lon += dg * res[i];
+  }
+  return { lat: lat + res[pairs - 1] / 2, lon: lon + res[pairs - 1] / 2,
+           label: "Plus Code " + code.trim() };
+}
+function parseCoordPair(t) {
+  // Grad/Minuten/Sekunden, gemischt mit Dezimalminuten/-sekunden
+  const dms = t.match(/^\s*([NSns])?\s*(\d{1,3})(?:[°d:\s]+(\d{1,2}(?:[.,]\d+)?))?(?:['m′\s:]+(\d{1,2}(?:[.,]\d+)?))?["s″]?\s*([NSns])?\s*[,;\/]?\s*([EWew])?\s*(\d{1,3})(?:[°d:\s]+(\d{1,2}(?:[.,]\d+)?))?(?:['m′\s:]+(\d{1,2}(?:[.,]\d+)?))?["s″]?\s*([EWew])?\s*$/);
+  if (dms) {
+    let lat = dmsVal(dms[2], dms[3], dms[4]);
+    let lon = dmsVal(dms[7], dms[8], dms[9]);
+    if ((dms[1] || dms[5] || "").toUpperCase() === "S") lat = -lat;
+    if ((dms[6] || dms[10] || "").toUpperCase() === "W") lon = -lon;
+    if (Math.abs(lat) > 90 && Math.abs(lon) <= 90) { const x = lat; lat = lon; lon = x; }
+    return mkPos(lat, lon, "Koordinaten");
+  }
+  // Dezimalgrad-Paar mit Komma/Semikolon/Leerzeichen oder Himmelsrichtung
+  const dec = t.match(/^\s*([NSns])?\s*(-?\d{1,3}[.,]\d+)\s*°?\s*([NSns])?\s*[,;\/\s]\s*([EWew])?\s*(-?\d{1,3}[.,]\d+)\s*°?\s*([EWew])?\s*$/);
+  if (dec) {
+    let lat = Number(dec[2].replace(",", "."));
+    let lon = Number(dec[5].replace(",", "."));
+    if ((dec[1] || dec[3] || "").toUpperCase() === "S") lat = -lat;
+    if ((dec[4] || dec[6] || "").toUpperCase() === "W") lon = -lon;
+    if (Math.abs(lat) > 90 && Math.abs(lon) <= 90) { const x = lat; lat = lon; lon = x; }
+    return mkPos(lat, lon, "Koordinaten");
+  }
+  return null;
+}
+function parseMapsUrl(t) {
+  if (!/https?:\/\/|\bwww\./i.test(t)) return null;
+  t = t.replace(/%2C/gi, ",");   // URL-kodiertes Komma (z. B. Yandex ll=)
+  const n = "(-?\\d{1,3}\\.\\d+)";
+  const yandex = /yandex\./i.test(t);
+  const pats = [
+    [new RegExp("[?&]q=" + n + "\\s*,\\s*" + n), false],         // Google ?q=lat,lng
+    [new RegExp("[?&]ll=" + n + "\\s*,\\s*" + n), yandex],       // Apple ll=lat,lng / Yandex ll=lon,lat
+    [new RegExp("[?&]cp=" + n + "\\s*~\\s*" + n), false],        // Bing cp=lat~lng
+    [new RegExp("[?&]mlat=" + n + "[^0-9-]+mlon=" + n), false],  // OSM mlat/mlon
+    [/#map=\d+\/(-?\d{1,3}\.\d+)\/(-?\d{1,3}\.\d+)/, false],     // OSM #map=z/lat/lon
+    [new RegExp("[?&]map=" + n + "\\s*,\\s*" + n), false],       // HERE map=lat,lng
+    [/!3d(-?\d{1,3}\.\d+)!4d(-?\d{1,3}\.\d+)/, false],           // Google !3dlat!4dlng
+    [/@(-?\d{1,3}\.\d+),\s*(-?\d{1,3}\.\d+)/, false],            // Google/Apple @lat,lng
+    [new RegExp(n + "\\s*,\\s*" + n), false],                    // generisch: erstes Zahlenpaar
+  ];
+  for (const [re, swapped] of pats) {
+    const m = t.match(re);
+    if (!m) continue;
+    const a = Number(m[1]), b = Number(m[2]);
+    let lat = swapped ? b : a, lon = swapped ? a : b;
+    if (Math.abs(lat) > 90 && Math.abs(lon) <= 90) { const x = lat; lat = lon; lon = x; }
+    return mkPos(lat, lon, "Karten-Link");
+  }
+  return null;
+}
+function parseLocText(raw) {
+  const t = (raw || "").trim();
+  if (t.length < 3 || t.length > 2000) return null;
+  // geo:-URI
+  const geo = t.match(/^geo:(-?\d{1,3}(?:[.,]\d+)?),(-?\d{1,3}(?:[.,]\d+)?)/i);
+  if (geo) {
+    const p = mkPos(geo[1].replace(",", "."), geo[2].replace(",", "."), "geo:");
+    if (p) return p;
+  }
+  // Maidenhead-/QTH-Locator (JO49, JO49sk, JO49sk55)
+  const mh = t.match(/^\s*([A-Ra-r]{2}\d{2}(?:[A-Xa-x]{2}(?:\d{2})?)?)\s*$/);
+  if (mh) { const d = decodeMaidenhead(mh[1]); if (d) return mkPos(d.lat, d.lon, d.label); }
+  // Plus Code / OLC ("9FCGJ3V2+XQ" oder kurz "J3V2+XQ", Bezug Kiel)
+  const olc = t.match(/\b([23456789CFGHJMPQRVWXcfghjmpqrvwx]{2,8}\+[23456789CFGHJMPQRVWXcfghjmpqrvwx]{0,6})\b/);
+  if (olc) { const d = decodeOLC(olc[1]); if (d) return mkPos(d.lat, d.lon, d.label); }
+  // Karten-Links (Google, Apple, Bing, OSM, HERE, Yandex)
+  const url = parseMapsUrl(t);
+  if (url) return url;
+  // Koordinatenpaar (Dezimal oder Grad/Min/Sek)
+  return parseCoordPair(t);
+}
+
+// OSM-Normalform für Adressen (der „Atlas" ist Nominatim/OSM): „Straße Hausnummer,
+// PLZ Ort" bzw. bei POIs „Name, Straße Hausnummer, PLZ Ort". Diese Normalform wird
+// als Label gespeichert, angezeigt, als Suchtext an NAH.SH-LocMatch übergeben und
+// als Name (O=) in die NAH.SH-Koordinaten-lid eingebettet. Ohne addressdetails
+// (leeres address-Objekt) greift der alte Fallback: erste 3 display_name-Teile.
+function nomLabel(x) {
+  const a = (x && x.address) || {};
+  const road = a.road || a.pedestrian || a.footway || a.residential || "";
+  const hnr = a.house_number || (x && x.housenumber) || "";
+  let nm = String((x && x.name) || "").trim();
+  if (/^\d+[a-zA-Z]?$/.test(nm)) nm = "";   // „name" ist nur die Hausnummer, kein POI-Name
+  const cityRaw = a.city || a.town || a.village || a.municipality || "";
+  const city = (nm && cityRaw.toLowerCase() === nm.toLowerCase()) ? "" : cityRaw;
+  const pc = a.postcode || "";
+  let core = "";
+  if (nm && road && hnr) core = nm + ", " + road + " " + hnr;
+  else if (road && hnr) core = road + " " + hnr;
+  else if (nm) core = nm;
+  else if (road) core = road;
+  if (!core)   // keine addressdetails: alter Fallback
+    return String((x && x.display_name) || "").split(",").map(t => t.trim())
+      .filter(Boolean).slice(0, 3).join(", ");
+  const tail = [pc, city].filter(Boolean).join(" ");
+  return tail ? core + ", " + tail : core;
+}
+// ---------- Einheitliche Adresssuche: Nominatim/OSM + NAH.SH parallel ----------
+// Beide Kataloge werden je Suchanfrage gleichzeitig befragt und die Treffer
+// zusammengeführt. Derselbe Ort in beiden Katalogen (gleiche Hausnummer und
+// ≤ 2 km Distanz, bzw. Straßenniveau ohne Hausnummer und ≤ 300 m) wird EIN
+// Treffer mit beiden Quellen (📍🚌); weichen die Koordinaten voneinander ab
+// (> 100 m), zeigt der Treffer den Abstand an, bleibt aber wählbar (Diskrepanz
+// akzeptieren). Adressen, die nur in EINEM der beiden Kataloge existieren, sind
+// eigene, ebenfalls wählbare Treffer (📍 nur OSM / 🚌 nur NAH.SH). Dieselbe
+// Suche läuft in der Adresssuche, im Routen-Dialog (Adress-Picker) und im
+// Favoriten-Bearbeiten.
+let unifSeq = 0;
+function addrStreetOf(s, last) {   // Straßennamen-Segment: OSM vorn, NAH.SH hinten
+  const parts = String(s || "").split(",").map(p => p.trim()).filter(Boolean);
+  if (!parts.length) return "";
+  return parts[last ? parts.length - 1 : 0].toLowerCase().replace(/\s+/g, " ");
+}
+function addrPairTest(osm, nsh) {   // derselbe Ort in beiden Katalogen?
+  const d = dist(osm, nsh);
+  const hO = hnrOfName(osm.label), hN = hnrOfName(nsh.name);
+  if (hO && hN) return hO === hN && d <= 2000;   // gleiche Hausnummer, gleiche Stadt
+  if (!hO && !hN)   // Straßenniveau: gleicher Straßenname und nah beieinander
+    return d <= 300 && addrStreetOf(osm.label, false) === addrStreetOf(nsh.name, true);
+  return false;   // verschiedene Granularität (z. B. Straße vs. Hausnummer): getrennt führen
+}
+function addrSrcBadge(r) {   // Quellen-Kennzeichnung eines Suchtreffers
+  if (r.src === "both") return (r.dPair != null && r.dPair > 100)
+    ? "📍🚌 ⚠ " + formatDist(r.dPair) + " Abstand" : "📍🚌 beide Kataloge";
+  return r.src === "nahsh" ? "🚌 nur NAH.SH" : "📍 nur OSM";
+}
+async function unifiedAddrSearch(q) {
+  const seq = ++unifSeq;
+  let osmL = [];
+  try {   // Katalog 1: OSM/Nominatim (Normalform-Label), Photon als Not-Fallback
+    const res = await apiFetch("nom", NOMINATIM + "?q=" + encodeURIComponent(q) +
+      "&format=jsonv2&addressdetails=1&limit=5&accept-language=de&countrycodes=de");
+    if (res.ok) {
+      const list = await res.json();
+      osmL = (Array.isArray(list) ? list : []).map(r => ({
+        label: nomLabel(r), lat: Number(r.lat), lon: Number(r.lon),
+        type: r.type || r.category || "" }));
+    }
+  } catch (e) {}
+  if (seq !== unifSeq) return null;
+  if (!osmL.length) {
+    try {
+      const res = await apiFetch("nom", PHOTON + "?q=" + encodeURIComponent(q) +
+        "&limit=5&lang=de&lat=54.32&lon=10.13");
+      if (res.ok) {
+        const data = await res.json();
+        const seen = new Set();
+        osmL = (data.features || []).map(f => {
+          const pr = f.properties || {};
+          const label = [pr.street || pr.name, pr.housenumber].filter(Boolean).join(" ") +
+            (pr.postcode ? ", " + pr.postcode : "") + (pr.city ? " " + pr.city : "");
+          return { label, lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0],
+            type: pr.osm_value || "" };
+        }).filter(r => {
+          const key = r.label + "|" + String(r.lat).slice(0, 5);
+          if (seen.has(key)) return false;
+          seen.add(key); return true;
+        }).slice(0, 5);
+      }
+    } catch (e) {}
+  }
+  if (seq !== unifSeq) return null;
+  let nshL = [], nahshErr = false;
+  try {   // Katalog 2: NAH.SH-LocMatch, Adressen (A) und POIs (P)
+    const res = await routeHafas("LocMatch", { input: { field: "S", loc: { name: q, type: "ALL" } } });
+    const seen = new Set();
+    for (const x of ((res.match && res.match.locL) || [])) {
+      if (!x.lid || !x.name || (x.type !== "A" && x.type !== "P")) continue;
+      if (seen.has(x.lid)) continue;
+      seen.add(x.lid);
+      const crd = x.crd || {};
+      nshL.push({ name: x.name, lid: x.lid, type: x.type,
+        lat: crd.y != null ? crd.y / 1e6 : null, lon: crd.x != null ? crd.x / 1e6 : null });
+    }
+  } catch (e) { nahshErr = true; }
+  if (seq !== unifSeq) return null;
+  const out = [], used = new Set();
+  for (const o of osmL) {   // OSM-Treffer, mit passendem NAH.SH-Treffer gemergt
+    let bi = -1, bd = 1e12;
+    nshL.forEach((n, i) => {
+      if (used.has(i) || n.lat == null) return;
+      if (addrPairTest(o, n)) { const d = dist(o, n); if (d < bd) { bd = d; bi = i; } }
+    });
+    if (bi >= 0) {
+      used.add(bi);
+      const n = nshL[bi];
+      out.push({ label: o.label, lat: o.lat, lon: o.lon, osmLat: o.lat, osmLon: o.lon,
+        type: o.type, src: "both", dPair: bd,
+        nahsh: { name: n.name, lid: n.lid, type: n.type, lat: n.lat, lon: n.lon } });
+    } else {
+      out.push({ label: o.label, lat: o.lat, lon: o.lon, osmLat: o.lat, osmLon: o.lon,
+        type: o.type, src: "osm", dPair: null, nahsh: null });
+    }
+  }
+  let extra = 0;
+  const ref = osmL.length ? osmL[0] : null;   // Bezugs­punkt: erster OSM-Treffer
+  nshL.forEach((n, i) => {   // nur in NAH.SH vorhandene Adressen (max. 3 zusätzliche)
+    if (used.has(i) || n.lat == null || extra >= 3) return;
+    if (ref && dist(ref, n) > 50000) return;   // NAH.SH-Rauschen aus anderen Städten ausblenden
+    out.push({ label: n.name, lat: n.lat, lon: n.lon, osmLat: null, osmLon: null,
+      type: n.type === "P" ? "poi" : "", src: "nahsh", dPair: null,
+      nahsh: { name: n.name, lid: n.lid, type: n.type, lat: n.lat, lon: n.lon } });
+    extra++;
+  });
+  return { list: out, nahshErr: nahshErr };
+}
+// Ersten Treffer der einheitlichen Suche als Auflösung übernehmen (z. B. „Übernehmen“
+// im Favoriten-Dialog, ohne vorher einen Treffer angetippt zu haben)
+async function unifiedResolveOne(q) {
+  const u = await unifiedAddrSearch(q);
+  if (!u || !u.list.length) return null;
+  const e = u.list[0];
+  return { label: e.label, lat: Number(e.lat), lon: Number(e.lon),
+    osmLat: e.osmLat != null ? Number(e.osmLat) : null,
+    osmLon: e.osmLon != null ? Number(e.osmLon) : null,
+    nahsh: e.nahsh || null, src: e.src, dPair: e.dPair != null ? e.dPair : null };
+}
+let addrSeq = 0;   // Race-Guard: nur die zuletzt angefragte Eingabe darf rendern
+async function searchAddress(q) {
+  const seq = ++addrSeq;
+  addrResults = [];
+  // einheitliche Suche: Nominatim/OSM + NAH.SH parallel, gemergte Treffer
+  const u = await unifiedAddrSearch(q);
+  if (!u || seq !== addrSeq) return;   // inzwischen wurde schon wieder gesucht
+  addrResults = u.list.map(r => ({ ...r, lat: String(r.lat), lon: String(r.lon) }));
+  // Favoriten (Alias und Adresse) mit durchsuchen: Treffer oben, vor den allgemeinen
+  // Orten. Mehrwort-Suche: jedes Wort muss in Alias ODER Adresse vorkommen.
+  const qls = q.toLowerCase().split(/\s+/).filter(Boolean);
+  let favHits = addrFavs.filter(f => qls.every(w =>
+    (f.name || "").toLowerCase().includes(w) || (f.label || "").toLowerCase().includes(w)));
+  const favOrigin = sortGpsOrigin("addrFav");
+  if (favOrigin) favHits = favHits.slice()
+    .sort((a, b) => dist(favOrigin, a) - dist(favOrigin, b));
+  if (!addrResults.length && !favHits.length) {
+    addrSug.innerHTML = '<div><span>keine passende Adresse gefunden</span></div>';
+    addrSug.hidden = false;
+    return;
+  }
+  let html = favHits.map(f => {
+    const i = addrFavs.indexOf(f);
+    return '<div data-favsel="' + i + '" class="favhit" title="Adressfavorit als Standort übernehmen">' +
+      '<span>⭐ ' + escapeHtml(f.name) + '</span>' +
+      '<span class="atype">' + escapeHtml(f.label || "") + '</span></div>';
+  }).join("");
+  if (favHits.length && addrResults.length) html += '<hr class="sugsep" />';
+  html += addrResults.map((r, i) => {
+    const isFav = addrFavs.some(f =>
+      f.label === r.label && f.lat === Number(r.lat) && f.lon === Number(r.lon));
+    return '<div data-addr="' + i + '"><span>' + escapeHtml(r.label) + "</span>" +
+      routeIconHTML({ lat: Number(r.lat), lon: Number(r.lon) }, "Diese Adresse an eine externe Karten-App übergeben (z. B. Google Maps)") +
+      '<button class="star' + (isFav ? "" : " off") + '" data-afav="' + i +
+      '" title="Adresse als Favorit speichern bzw. entfernen">★</button>' +
+      '<span class="atype">' + escapeHtml(addrSrcBadge(r)) +
+      (r.type ? " · " + escapeHtml(r.type) : "") + '</span></div>';
+  }).join("");
+  if (u.nahshErr) html += '<div><span class="atype">NAH.SH-Abgleich gerade nicht erreichbar – nur OSM-Treffer.</span></div>';
+  addrSug.innerHTML = html;
+  addrSug.hidden = false;
+}
+
+addrSug.addEventListener("click", e => {
+  if (e.target.closest(".ricon")) return;   // Route-Icon: oeffnet nur den Routing-Link
+  const st = e.target.closest("[data-afav]");
+  if (st) {
+    const r = addrResults[Number(st.dataset.afav)];
+    if (!r) return;
+    const fav = { name: r.label, lat: Number(r.lat), lon: Number(r.lon), label: r.label,
+      osmLat: r.osmLat != null ? r.osmLat : (r.src === "nahsh" ? null : Number(r.lat)),
+      osmLon: r.osmLon != null ? r.osmLon : (r.src === "nahsh" ? null : Number(r.lon)),
+      osmNone: r.src === "nahsh",
+      nahsh: r.nahsh || null };
+    const idx = addrFavs.findIndex(f => f.label === fav.label && f.lat === fav.lat && f.lon === fav.lon);
+    if (idx >= 0) addrFavs.splice(idx, 1);
+    else addrFavs.push(fav);
+    saveAddrFavs();
+    st.classList.toggle("off", !addrFavs.some(f =>
+      f.label === fav.label && f.lat === fav.lat && f.lon === fav.lon));
+    addrFavCount.textContent = addrFavs.length;
+    renderAddrFavs();
+    return;
+  }
+  const coord = e.target.closest("[data-coord]");
+  if (coord && addrSearch._loc) { selectCoord(addrSearch._loc); return; }
+  const favRow = e.target.closest("[data-favsel]");
+  if (favRow) {
+    const f = addrFavs[Number(favRow.dataset.favsel)];
+    if (f) {
+      addrPos = { lat: f.lat, lon: f.lon, label: f.label || f.name };
+      try { localStorage.setItem("kvg-addr", JSON.stringify(addrPos)); } catch (err) {}
+      addrSug.hidden = true;
+      addrSearch.value = f.name;
+      renderAddrChip();
+      locBtn.classList.add("disabled");
+      positionReset();
+      clearStopSearchOnAddrLogin();
+      setLocNote("Adressfavorit aktiv: " + f.name + " · Haltestellen danach sortiert. ✕ im Adressfeld kehrt zum GPS zurück.");
+      renderPanels();
+      openStopListAfterFav();
+    }
+    return;
+  }
+  const div = e.target.closest("div[data-addr]");
+  if (div) selectAddr(Number(div.dataset.addr));
+});
+addrSug.addEventListener("keydown", e => {
+  if (e.key === "Escape") { addrSug.hidden = true; return; }
+  if (e.key !== "Enter") return;
+  const row = e.target.closest("div[data-addr], div[data-favsel], div[data-coord]");
+  if (row) row.click();
+});
+
+// Koordinaten/Locator als Standort aktivieren
+function selectCoord(loc) {
+  addrPos = { lat: loc.lat, lon: loc.lon, label: loc.label };
+  try { localStorage.setItem("kvg-addr", JSON.stringify(addrPos)); } catch (e) {}
+  addrSug.hidden = true;
+  addrSearch.value = loc.label;
+  addrSearch._loc = null;
+  renderAddrChip();
+  locBtn.classList.add("disabled");
+  positionReset();
+  clearStopSearchOnAddrLogin();
+  setLocNote("Aktiv: " + loc.label + " · Haltestellen danach sortiert. ✕ im Adressfeld kehrt zum GPS zurück.");
+  renderPanels();
+}
+
+// Einloggen-Knopf: eingegebene Adresse/Koordinaten/Locator prüfen und übernehmen
+async function loginAddr() {   // Enter im Adressfeld oder geteilter Text (kein eigener Knopf mehr nötig)
+  const q = addrSearch.value.trim();
+  if (!q) { setLocNote("Bitte Adresse, Koordinaten, Locator oder Karten-Link eingeben."); return; }
+  const loc = parseLocText(q);
+  if (loc) { selectCoord(loc); return; }
+  setLocNote("Prüfe Adresse …");
+  await searchAddress(q);
+  if (addrResults.length) selectAddr(0);
+  else setLocNote("Ungültige Adresse oder Koordinaten – bitte ändern.");
+}
+
+// Senden-Ziel (Android-Share/Teilen): Text im Adressfeld eintragen und prüfen
+// Von der Android-App aufgerufen (Teilen-Ziel der App, ACTION_SEND): Der geteilte
+// Text (Adresse, Koordinaten, Locator oder Karten-Link) wird als ZIEL in den
+// Routen-Dialog übernommen – der Dialog öffnet direkt, danach bedient man die
+// App wie gewohnt (Start wählen bzw. GPS nehmen und Route suchen).
+window.kvgImportLocation = function (text) {
+  try {
+    const q = String(text || "").trim().slice(0, 500);
+    if (!q) return "empty";
+    // Koordinaten/Locator/geo:-URI/Karten-Link: lokal erkannt, direkt übernehmen
+    const loc = parseLocText(q);
+    if (loc) {
+      shareRouteDest({ label: loc.label, name: loc.label, lat: loc.lat, lon: loc.lon });
+      return "ok";
+    }
+    shareSearchAddr(q);   // als Adresse suchen (asynchron), erstes/fallback-Ergebnis wird Ziel
+    return "pending";
+  } catch (e) { return "error"; }
+};
+// Geteilten Text als Adresse auflösen und als Route-Ziel übernehmen:
+// erst Nominatim (Photon-Fallback wie bei der Adresssuche), dann NAH.SH-LocMatch
+// (deckt auch Haltestellen/POIs ab). Ohne Treffer: Hinweis, Dialog bleibt zu.
+async function shareSearchAddr(q) {
+  setLocNote("Prüfe geteilte Adresse …");
+  let hit = null;
+  try {
+    const res = await apiFetch("nom",
+      NOMINATIM + "?q=" + encodeURIComponent(q) + "&format=jsonv2&addressdetails=1&limit=5&accept-language=de&countrycodes=de");
+    if (res.ok) {
+      const r = await res.json();
+      const x = (Array.isArray(r) ? r : [])[0];
+      if (x && x.lat != null) {
+        const label = nomLabel(x);
+        hit = { label: label, name: label, lat: Number(x.lat), lon: Number(x.lon) };
+      }
+    }
+  } catch (e) {}
+  if (!hit) {
+    try {
+      const res = await routeHafas("LocMatch", { input: { field: "S", loc: { name: q, type: "ALL" } } });
+      const locL = (res.match && res.match.locL) || [];
+      const b = locL.find(x => x.lid);
+      if (b) hit = { label: b.name, name: b.name, lid: b.lid, locType: b.type || "A",
+        lat: b.crd ? b.crd.y / 1e6 : null, lon: b.crd ? b.crd.x / 1e6 : null };
+    } catch (e) {}
+  }
+  if (!hit) {
+    setLocNote("Geteilten Text nicht als Adresse erkannt: „" + q.slice(0, 60) + "“.");
+    return;
+  }
+  shareRouteDest(hit);
+}
+// Aufgelösten Ort als ZIEL in den Routen-Dialog eintragen (derselbe Dialog wie
+// beim Planen; ist er offen, wird nur das Zielfeld neu gerendert).
+function shareRouteDest(en) {
+  // Erst den Dialog öffnen (er bindet an eine frische Kopie, nicht an einen
+  // offenen parallelen Route-Reiter), DANN das Ziel eintragen.
+  if (!document.getElementById("routeDlg")) openRouteDlg();
+  routeSel.dest = { label: en.label, kind: "addr", key: null, name: en.name || en.label,
+    sn: null, lat: en.lat != null ? en.lat : null, lon: en.lon != null ? en.lon : null,
+    lid: en.lid || null, locType: en.locType || null };
+  if (!routeSel.dest.lid) routeAbgleich("dest");   // NAH.SH-Abgleich mit sichtbaren Treffern
+  else { routeAbg.dest = null; rtdUpdate(); }
+  const d = document.getElementById("routeDlg");
+  if (d) d.innerHTML = routeDlgHTML();
+  setLocNote("📍 Geteilte Adresse als Ziel übernommen – Start wählen und Route suchen.");
+}
+
+function selectAddr(i) {
+  const r = addrResults[i];
+  if (!r) return;
+  addrPos = { lat: Number(r.lat), lon: Number(r.lon), label: r.label };
+  try { localStorage.setItem("kvg-addr", JSON.stringify(addrPos)); } catch (e) {}
+  addrSug.hidden = true;
+  addrSearch.value = addrPos.label;   // aktive Adresse im Feld zeigen (✕ setzt zurück)
+  renderAddrChip();
+  locBtn.classList.add("disabled");
+  positionReset();
+  clearStopSearchOnAddrLogin();
+  setLocNote("Adresse aktiv: " + addrPos.label + " · Haltestellen danach sortiert. ✕ im Adressfeld kehrt zum GPS zurück.");
+  renderPanels();
+}
+
+function clearAddr(clearField) {
+  addrPos = null;
+  if (clearField !== false) addrSearch.value = "";   // false: User tippt gerade – Text bleibt
+  try { localStorage.removeItem("kvg-addr"); } catch (e) {}
+  renderAddrChip();
+  locBtn.classList.remove("disabled");
+  positionReset();
+  if (gpsState === "on" && myPos) {
+    setLocNote("GPS aktiv · ±" + Math.round(myPos.accuracy) + " m · Haltestellen nach GPS-Entfernung.");
+  } else if (myPos) {
+    setLocNote("GPS aus – nutze letzten bekannten Standort. ◎ schaltet Live-GPS ein.");
+  } else {
+    setLocNote("Kein Standort – Liste alphabetisch. GPS oder Adresse nutzen.");
+  }
+  if (!sugBox.hidden) updateSuggestions();
+  renderPanels();
+}
+
+// ✕ im Adressfeld: sichtbar, sobald Text im Feld steht (macht das CSS über den
+// Platzhalter, auch bei programmatisch eingetragenem Text) oder eine Adresse
+// bzw. der GPS-Start aktiv ist; zusätzlich die GPS-Knopf-Farben neu bewerten.
+function updateAddrClear() {
+  document.getElementById("addrBox").classList.toggle("hasaddr", !!addrPos);   // ✕ bleibt sichtbar, auch wenn das Feld (GPS-Start) leer ist
+  updateGpsBtns();
+}
+function renderAddrChip() {
+  updateAddrClear();
+  if (!addrPos) { addrChip.innerHTML = ""; return; }
+  addrChip.innerHTML =
+    '<span class="chip mini dim2" title="Aktiver Standort: diese Adresse ist als Startpunkt eingeloggte">' + escapeHtml(addrPos.label) + "</span>" +
+    routeIconHTML(addrPos, "Aktiven Standort an eine externe Karten-App übergeben (z. B. Google Maps)");
+  // v1.4.18: Der 🚲?-Knopf am Adressfeld ist entfallen – die Leihstationen sind
+  // über die Donkey-Zeilen der Stationssuche direkt erreichbar.
+}
+
+// ---------- Externe Karten-App & Fußweg zwischen zwei Punkten ----------
+// Standort an eine externe Karten-App übergeben (z. B. Google Maps): KEIN Routing,
+// nur der Ort selbst wird übergeben – die App öffnet mit Pin an dieser Stelle.
+function placeUrlG(to) {
+  return "https://www.google.com/maps/search/?api=1&query=" + to.lat + "," + to.lon;
+}
+// Echtes externes Routing mit Start und Ziel (z. B. Google Maps) – für den Knopf
+// im Routing-Reiter, wenn beides gesetzt ist. ÖPNV-Modus, passend zur App;
+// andere Routing-Apps können den universellen Maps-Link ebenfalls öffnen.
+function routeExtUrl(a, b) {
+  return "https://www.google.com/maps/dir/?api=1&origin=" + a.lat + "," + a.lon +
+    "&destination=" + b.lat + "," + b.lon + "&travelmode=transit";
+}
+// Kleines Karten-Symbol (gefaltete Karte mit gestrichelter Route und Pfeil):
+// ersetzt die frueheren "🗺 Route"-Chips und erscheint direkt an Adressen
+// und Haltestellen (Chips, Favoriten, Suchlisten, Panels).
+const ROUTE_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">' +
+  '<path d="M3 6.5l5.5-2 6 2 6.5-2v13l-6.5 2-6-2-5.5 2z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>' +
+  '<path d="M7.2 16.3c2.3-6.2 6.6-7.6 8.6-4.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-dasharray="2.4 2"/>' +
+  '<path d="M17.4 10.5l-1.6-1.3-.4 2.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+function routeIconHTML(to, title) {   // seit v1.4.8 mit zweitem Chip: 0) genereller Karten-Link (Web), 1) geo:-Chooser (installierte Apps)
+  return '<a class="ricon" target="_blank" rel="noopener" href="' + placeUrlG(to) +
+    '" title="' + escapeHtml(title) + '" aria-label="Ort an eine externe Karten-App übergeben">' + ROUTE_ICON + "</a>" +
+    '<a class="ricon" href="' + geoTargetURL(to, (to && (to.name || to.label)) || title || "") +
+    '" title="' + escapeHtml(title) + ' an eine installierte Karten-App übergeben (geo:-Link, Android zeigt die App-Auswahl)' +
+    '" aria-label="Ort an eine installierte Karten-App übergeben">📱</a>';
+}
+// OSRM-Fußweg-Routing zwischen zwei Punkten (ohne Cache, für Dialoge):
+// liefert { m, est } bzw. null. Luftlinie × 1,3 als Schätzung, wenn der
+// Router nicht antwortet.
+async function footRouteM(a, b) {
+  if (!a || !b) return null;
+  try {
+    const url = FOOT_ROUTER + "/" + a.lon + "," + a.lat + ";" + b.lon + "," + b.lat + "?overview=false";
+    const res = await apiFetch("osrm", url);
+    if (res.ok) {
+      const data = await res.json();
+      if (data.routes && data.routes[0]) return { m: data.routes[0].distance, est: false };
+    }
+  } catch (e) {}
+  return null;
+}
+function footMin(m) { return m == null ? null : Math.ceil(m / (WALK_SPEED_KMH * 1000 / 60)); }
+
+// ---------- Ausgewählte Station: Chip-Zeile wie bei der Adresse ----------
+const stopChip = document.getElementById("stopChip");
+function renderStopChip() {
+  const t = tabs[activeTab];
+  const s = t && (stops.find(x => x.shortName === t.sn) ||
+    (isRS(t.sn) ? remoteStops.get(t.sn) : null));   // v1.5.0: Chip auch für Fern-Stationen
+  if (!s) { stopChip.innerHTML = ""; return; }
+  stopChip.innerHTML =
+    '<span class="chip mini dim2" title="Station im aktiven Reiter – ✕ am Reiterkopf schließt ihn (Wecker-Rückfrage inklusive)">🚏 ' + escapeHtml(s.name) + "</span>" +
+    bikeBtnHTML("stop", "Umstieg aufs Leihfahrrad ab dieser Haltestelle: Abholrad- und Rückgabe-Pulldown, offene 4-Punkte-Route über OSM und uMap") +
+    routeIconHTML(s, "Diese Haltestelle an eine externe Karten-App übergeben (z. B. Google Maps)");   // grün/rot entfallen: der Reiter selbst zeigt die Auswahl, sein ✕ schließt ihn
+  const bk = stopChip.querySelector("[data-rtbike]");
+  if (bk) bk.addEventListener("click", () => {
+    openBikeDlg("h", { anchor: { name: s.name, lat: s.lat, lon: s.lon },
+      ents: [], dest: null,
+      title: "🚲? Leihfahrräder um: " + s.name });
+  });
+}
+
+// ---------- Adressfavoriten (oben rechts) ----------
+let addrFavs = JSON.parse(localStorage.getItem("kvg-addrfavs") || "[]");
+// Pro Favoritenliste hinterlegter GPS-Standort als Sortier-Ursprung:
+// { addrFav: {lat,lon,acc,t} | null, stopFav: {...} | null }
+let sortGps = { addrFav: null, stopFav: null };
+try {
+  const sg = JSON.parse(localStorage.getItem("kvg-sortgps") || "null");
+  if (sg && typeof sg === "object") sortGps = { addrFav: sg.addrFav || null, stopFav: sg.stopFav || null };
+} catch (e) {}
+function saveSortGps() { try { localStorage.setItem("kvg-sortgps", JSON.stringify(sortGps)); } catch (e) {} }
+function sortGpsOrigin(kind) {
+  const g = sortGps[kind];
+  return (g && g.lat != null) ? g : getPos();
+}
+const addrFavBtn = document.getElementById("addrFavBtn");
+const addrFavPanel = document.getElementById("addrFavPanel");
+const addrFavCount = document.getElementById("addrFavCount");
+
+function saveAddrFavs() {
+  try { localStorage.setItem("kvg-addrfavs", JSON.stringify(addrFavs)); } catch (e) {}
+}
+// NAH.SH-Zeile eines Adressfavoriten: gespeicherter Abgleich, Koordinaten-Favorit
+// (nah.sh-kompatible Koordinaten-lid) oder Hinweis, dass der Abgleich beim ersten
+// Routen einmalig gemacht und dann hier abgelegt wird.
+function favNahshLine(f) {
+  if (f.nahsh && f.nahsh.name) return f.nahsh.name;
+  if (parseLocText(f.label || "")) return "Koordinaten (nah.sh-kompatibel)";
+  return "Abgleich beim nächsten Routen";
+}
+function renderAddrFavs() {
+  addrFavCount.textContent = addrFavs.length;
+  if (addrFavPanel.hidden) return;
+  const origin = sortGpsOrigin("addrFav");   // hinterlegter GPS-Standort oder aktuelle Position
+  let inner = '<div class="afshead">' +
+    '<button class="chip afbtn" id="addrFavGps" title="GPS-Standort für diese Liste übernehmen und Adressfavoriten nach Abstand sortieren">📍 GPS</button>' +
+    (sortGps.addrFav
+      ? '<button class="afbtn" id="addrFavGpsClr" title="Gespeicherten GPS-Standort löschen – sortiert wieder nach aktueller Position">✕ GPS</button>'
+      : '') +
+    '<span class="dim">' + (sortGps.addrFav
+      ? 'Sortierung: gespeicherter GPS-Standort (±' + sortGps.addrFav.acc + ' m)'
+      : 'Sortierung: aktuelle Position') + '</span></div>' +
+    '<button class="chip ok afsave" id="addrFavSave" title="Aktuelle GPS-Position als Adressfavorit speichern – ist GPS aus oder ungenau, öffnet der GPS-Status und wartet auf eine gute Ortung (Übernehmen nimmt früher, Abbrechen verwirft)">＋ GPS Position speichern</button>';
+  if (!getPos()) {
+    inner += '<div class="afsrow"><span class="afsname dim">Noch keine Position aktiv – „＋ GPS Position speichern“ schaltet GPS selbst ein.</span></div>';
+  }
+  if (!addrFavs.length) {
+    inner += '<div class="afsrow"><span class="afsname dim">Noch keine Adressfavoriten gespeichert.</span></div>';
+  }
+  const order = addrFavs.map((f, i) => ({ f, i }));
+  if (origin) order.sort((a, b) => dist(origin, a.f) - dist(origin, b.f));   // nächster Favorit zuerst
+  order.forEach(({ f, i }) => {
+    inner += '<div class="afsrow" data-afi="' + i + '" title="Als Startadresse aktivieren">' +
+      '<span class="afsname">⭐ ' + escapeHtml(f.name) +
+        (origin ? ' <small class="dim">' + formatDist(dist(origin, f)) + '</small>' : '') +
+        (f.label && f.label !== f.name ? '<br><small class="dim">' + escapeHtml(f.label) + '</small>' : "") +
+        '<br><small class="dim">NAH.SH: ' + escapeHtml(favNahshLine(f)) + "</small>" + '</span>' +
+      routeIconHTML(f, "Diesen Adressfavoriten an eine externe Karten-App übergeben (z. B. Google Maps)") +
+      '<button class="afbtn" data-fh="addr:' + i + '" title="Finde nach Hause: Hinweise einstellen' +
+        (f.fh && f.fh.on ? ' (aktiv)' : '') + '">' + (f.fh && f.fh.on ? "🕊️" : "⌂") + "</button>" +
+      '<button class="afbtn" data-afedit="' + i + '" title="Alias und Adresse bearbeiten">✎</button>' +
+      '<button class="afbtn" data-afdel="' + i + '" title="Löschen">✗</button>' +
+      "</div>";
+  });
+  addrFavPanel.innerHTML = inner;
+}
+
+// ---------- „＋ GPS Position speichern“: GPS-Position als Adressfavorit ----------
+// Gute Ortung: sofort die gewohnte Maske (Alias frei benennbar, im Adressfeld stehen
+// die Koordinaten in verständlicher Form, exakt hinterlegt wie bei jedem Favorit).
+// GPS aus oder ungenau: GPS-Status öffnen und auf gute Ortung warten – „Übernehmen“
+// nimmt die Ortung früher, „Abbrechen“ schließt alles, ohne zu speichern.
+function gpsAddrSaveFlow() {
+  gpsTakeTarget = "addrSave";
+  if (!("geolocation" in navigator) || !isSecure()) {
+    setLocNote("GPS nicht verfügbar – Position lässt sich nicht erfassen.");
+    return;
+  }
+  if (gpsState === "on" && myPos && (myPos.accuracy == null || myPos.accuracy <= GPS_ACC_DIRECT_M)) {
+    saveGpsAddrFav(myPos);
+    return;
+  }
+  gpsWasOff = gpsState === "off";
+  if (gpsState === "off") gpsStart();
+  openGpsDlg("takeover");
+  setLocNote("GPS-Ortung läuft – nach guter Ortung (oder „Übernehmen“) öffnet die Maske zum Speichern.");
+}
+function saveGpsAddrFav(p) {
+  if (!p) return;
+  const coordLabel = p.lat.toFixed(6) + ", " + p.lon.toFixed(6);   // verständlich und per parseLocText wieder einlesbar
+  addrFavs.push({ name: "GPS-Position", lat: p.lat, lon: p.lon, label: coordLabel,
+    osmLat: p.lat, osmLon: p.lon });
+  saveAddrFavs();
+  renderAddrFavs();
+  openFavDlg(addrFavs.length - 1);   // gewohnte Maske: Alias frei benennbar, Koordinaten genau hinterlegt
+}
+
+// ---------- Maske: Alias-Name und Adresse eines Adressfavoriten zusammen bearbeiten ----------
+const favDlg = document.getElementById("favDlg");
+const favDlgName = document.getElementById("favDlgName");
+const favDlgAddr = document.getElementById("favDlgAddr");
+const favDlgMsg = document.getElementById("favDlgMsg");
+let favDlgIdx = -1;
+function openFavDlg(i) {
+  const f = addrFavs[i];
+  if (!f) return;
+  favDlgIdx = i;
+  favDlgName.value = f.name || "";
+  favDlgAddr.value = f.label || "";
+  favNahshSt = null;
+  favAresSeq++;   // laufende Suche der vorherigen Sitzung entwerten
+  favAresList = [];
+  favDlgAres.innerHTML = "";
+  favDlgNahshRender();
+  favDlgMsg.textContent = "";
+  favDlg.hidden = false;
+  favDlgName.focus();
+}
+// ---------- NAH.SH-Abgleich im Favoriten-Bearbeiten-Fenster ----------
+// Hier lässt sich der Abgleich jederzeit starten oder ERNEUT durchführen,
+// auch wenn schon ein NAH.SH-Eintrag hinterlegt ist. Die gewählte NAH.SH-
+// Adresse speichert ihre eigenen Koordinaten mit; beide Adressen (OSM-
+// Normalform und NAH.SH) können als Koordinate des Favoriten gewählt
+// werden. Liegt der Koordinatenabstand der beiden Adressen über 100 m,
+// erscheint ein Hinweis mit der Distanz (nur in diesem Fenster).
+let favNahshSt = null;   // transient: {loading, cands, err, note} der letzten Abgleich-Anfrage
+function favNahshDist(f) {   // Abstand OSM-Adresse ↔ NAH.SH-Adresse in Metern (oder null)
+  if (!f.nahsh || f.nahsh.lat == null || f.nahsh.lon == null ||
+      f.osmLat == null || f.osmLon == null) return null;
+  return dist({ lat: f.nahsh.lat, lon: f.nahsh.lon }, { lat: f.osmLat, lon: f.osmLon });
+}
+function favDlgNahshRender() {
+  const box = document.getElementById("favDlgNahsh");
+  const f = addrFavs[favDlgIdx];
+  if (!f) { box.innerHTML = ""; return; }
+  if (f.osmLat == null && !f.osmNone) { f.osmLat = f.lat; f.osmLon = f.lon; }   // ältere Einträge nachrüsten (nicht bei NAH.SH-only-Favoriten)
+  const coordFav = parseLocText(f.label || "");
+  const d = favNahshDist(f);
+  let html = '<div class="rtabg"><div class="rtabgh">NAH.SH-Abgleich' +
+    (d != null && d > 100
+      ? ' <small class="dim">– ⚠ Koordinatenabstand OSM ↔ NAH.SH: ' + formatDist(d) + "</small>"
+      : "") + "</div>";
+  if (coordFav) {   // Koordinaten-Favorit: lid wird direkt aus den Koordinaten gebaut
+    html += '<div class="rtabgrow dim">Koordinaten-Favorit – direkt nah.sh-kompatibel, kein Abgleich nötig.</div>';
+  } else {
+    if (f.nahsh && f.nahsh.name)
+      html += '<div class="rtabgrow on">✓ NAH.SH: ' + escapeHtml(f.nahsh.name) + "</div>";
+    else
+      html += '<div class="rtabgrow dim">Noch kein NAH.SH-Eintrag – wird sonst beim nächsten Routen abgeglichen.</div>';
+    if (favNahshSt && favNahshSt.err)
+      html += '<div class="rtabgrow dim">' + escapeHtml(favNahshSt.err) + "</div>";
+    else if (favNahshSt && favNahshSt.loading)
+      html += '<div class="rtabgrow dim">Abgleich läuft …</div>';
+    else if (favNahshSt && favNahshSt.cands && favNahshSt.cands.length)
+      favNahshSt.cands.forEach((c, i) => {
+        const on = f.nahsh && f.nahsh.lid === c.lid;
+        html += '<div class="rtabgrow' + (on ? " on" : "") + '" data-fvn="' + i +
+          '" title="Diesen NAH.SH-Eintrag übernehmen">' + (on ? "✓ " : "") + escapeHtml(c.name) +
+          (c.d != null ? ' <small class="dim">· ' + formatDist(c.d) + "</small>" : "") +
+          (on ? "" : ' <small class="dim">⤴ übernehmen</small>') + "</div>";
+      });
+    if (favNahshSt && favNahshSt.note)
+      html += '<div class="rtabgrow dim">' + escapeHtml(favNahshSt.note) + "</div>";
+    html += '<div><button class="achip" data-fvn="run">' +
+      (f.nahsh ? "🔄 Abgleich erneut durchführen" : "🔄 Abgleich jetzt durchführen") + "</button></div>";
+  }
+  if (!coordFav && f.nahsh && f.nahsh.lat != null) {   // Koordinatenquelle wählen: OSM oder NAH.SH
+    const onOsm = f.osmLat != null && Math.abs(f.lat - f.osmLat) < 1e-9 && Math.abs(f.lon - f.osmLon) < 1e-9;
+    const onNsh = Math.abs(f.lat - f.nahsh.lat) < 1e-9 && Math.abs(f.lon - f.nahsh.lon) < 1e-9;
+    html += '<div class="rtabgh">Koordinate des Favoriten</div>';
+    if (f.osmLat != null)
+      html += '<div class="rtabgrow' + (onOsm ? " on" : "") + '" data-fvn="coord-osm"' +
+        ' title="Koordinaten der OSM/Nominatim-Adresse als Favoriten-Koordinate übernehmen">' +
+        (onOsm ? "✓ " : "") + "📍 OSM: " + escapeHtml(f.label || "?") +
+        ' <small class="dim">· ' + f.osmLat.toFixed(5) + ", " + f.osmLon.toFixed(5) +
+        (onOsm ? "" : " ⤴ übernehmen") + "</div>";
+    html += '<div class="rtabgrow' + (onNsh ? " on" : "") + '" data-fvn="coord-nahsh"' +
+      ' title="Koordinaten der NAH.SH-Adresse als Favoriten-Koordinate übernehmen">' +
+      (onNsh ? "✓ " : "") + "🚌 NAH.SH: " + escapeHtml(f.nahsh.name) +
+      ' <small class="dim">· ' + f.nahsh.lat.toFixed(5) + ", " + f.nahsh.lon.toFixed(5) +
+      (onNsh ? "" : " ⤴ übernehmen") + "</div>";
+  }
+  html += "</div>";
+  box.innerHTML = html;
+}
+async function favNahshRun() {
+  const f = addrFavs[favDlgIdx];
+  if (!f) return;
+  if (parseLocText(f.label || "") && favDlgAddr.value.trim() === (f.label || "")) return;   // Koordinaten-Favorit
+  const addrText = favDlgAddr.value.trim();
+  if (addrText && addrText !== (f.label || "")) {
+    // geänderte Adresse zuerst übernehmen (wie „Übernehmen“), damit der Abgleich
+    // die neue Normalform und die neuen OSM-Koordinaten verwendet
+    favNahshSt = { loading: true, cands: null, err: "", note: "Prüfe Adresse …" };
+    favDlgNahshRender();
+    let resolved = parseLocText(addrText);
+    if (!resolved) resolved = await unifiedResolveOne(addrText);
+    if (!resolved) {
+      favNahshSt = { loading: false, cands: null, err: "Adresse nicht gefunden – bitte ändern oder „Übernehmen“.", note: "" };
+      favDlgNahshRender();
+      return;
+    }
+    f.lat = resolved.lat; f.lon = resolved.lon;
+    f.osmLat = resolved.osmLat != null ? resolved.osmLat : (resolved.src === "nahsh" ? null : resolved.lat);
+    f.osmLon = resolved.osmLon != null ? resolved.osmLon : (resolved.src === "nahsh" ? null : resolved.lon);
+    f.osmNone = resolved.src === "nahsh";
+    f.label = resolved.label;
+    f.nahsh = resolved.nahsh || null;   // Treffer aus der einheitlichen Suche direkt übernehmen
+    saveAddrFavs(); renderAddrFavs();
+    favDlgAddr.value = f.label;
+  }
+  if (parseLocText(f.label || "")) return;   // Koordinaten-Favorit: kein LocMatch
+  if (f.osmLat == null) { f.osmLat = f.lat; f.osmLon = f.lon; }
+  favNahshSt = { loading: true, cands: null, err: "", note: "" };
+  favDlgNahshRender();
+  try {
+    const st = { cands: null };
+    await abgCands(st, { name: f.label, lat: f.lat, lon: f.lon }, null);
+    favNahshSt = { loading: false, cands: (st.cands || []).filter(c => c.kind === "loc"), err: "", note: "" };
+  } catch (e) {
+    favNahshSt = { loading: false, cands: null,
+      err: "NAH.SH-Abgleich fehlgeschlagen: " + String((e && e.message) || e), note: "" };
+  }
+  favDlgNahshRender();
+}
+function favNahshPick(i) {
+  const f = addrFavs[favDlgIdx];
+  const c = favNahshSt && favNahshSt.cands && favNahshSt.cands[i];
+  if (!f || !c) return;
+  f.nahsh = { name: c.name, lid: c.lid, type: c.type || "A",
+    lat: c.lat != null ? c.lat : null, lon: c.lon != null ? c.lon : null };
+  saveAddrFavs(); renderAddrFavs();
+  const d = favNahshDist(f);
+  favNahshSt.note = "NAH.SH-Eintrag übernommen." +
+    (d != null && d > 100 ? " ⚠ Abstand zur OSM-Adresse: " + formatDist(d) + "." : "");
+  favDlgNahshRender();
+}
+function favNahshCoord(which) {   // Koordinatenquelle des Favoriten umschalten
+  const f = addrFavs[favDlgIdx];
+  if (!f) return;
+  if (which === "osm" && f.osmLat != null) { f.lat = f.osmLat; f.lon = f.osmLon; }
+  else if (which === "nahsh" && f.nahsh && f.nahsh.lat != null) { f.lat = f.nahsh.lat; f.lon = f.nahsh.lon; }
+  else return;
+  saveAddrFavs(); renderAddrFavs();
+  favDlgNahshRender();
+}
+document.getElementById("favDlgNahsh").addEventListener("click", e => {
+  const b = e.target.closest("[data-fvn]");
+  if (!b) return;
+  const v = b.dataset.fvn;
+  if (v === "run") favNahshRun();
+  else if (v === "coord-osm") favNahshCoord("osm");
+  else if (v === "coord-nahsh") favNahshCoord("nahsh");
+  else favNahshPick(Number(v));
+});
+// ---------- einheitliche Adresssuche im Favoriten-Bearbeiten ----------
+// Dieselbe Suche wie in der Adresszeile und im Routen-Dialog: OSM/Nominatim und
+// NAH.SH parallel, gemergte Treffer mit Quellen-Kennzeichnung. Antippen
+// übernimmt den Treffer samt NAH.SH-Eintrag und beiden Koordinatenpaaren.
+const favDlgAres = document.getElementById("favDlgAres");
+let favAresSeq = 0, favAresList = [], favAresTimer = null;
+function favAresRender() {
+
+  favDlgAres.innerHTML = favAresList.map((r, i) =>
+    '<div class="rtabgrow" data-far="' + i + '" title="Diesen Treffer übernehmen">' +
+    addrSrcBadge(r) + " " + escapeHtml(r.label) +
+    ' <small class="dim">⤴ übernehmen</small></div>').join("");
+}
+favDlgAddr.addEventListener("input", () => {
+  clearTimeout(favAresTimer);
+  favAresList = [];
+  favDlgAres.innerHTML = "";
+  const q = favDlgAddr.value.trim();
+  if (q.length < ADDR_MIN_CHARS || parseLocText(q)) return;   // Koordinateneingabe: keine Suche
+  favDlgAres.textContent = "Suche …";
+  favAresTimer = setTimeout(async () => {
+    const seq = ++favAresSeq;
+    const u = await unifiedAddrSearch(q);
+    if (seq !== favAresSeq) return;   // inzwischen wurde schon wieder getippt
+    favAresList = u && u.list ? u.list : [];
+    if (favAresList.length) { favAresRender(); }
+    else if (u && u.nahshErr)
+      favDlgAres.textContent = "Kein Treffer – NAH.SH-Mitsuche gerade nicht erreichbar.";
+    else if (u)
+      favDlgAres.textContent = "Kein Treffer.";
+    else
+      favDlgAres.textContent = "Suche fehlgeschlagen.";
+  }, ADDR_DEBOUNCE_MS + 200);
+});
+favDlgAres.addEventListener("click", e => {
+  const b = e.target.closest("[data-far]");
+  if (!b) return;
+  favAresPick(Number(b.dataset.far));
+});
+function favAresPick(i) {
+  const r = favAresList[i], f = addrFavs[favDlgIdx];
+  if (!r || !f) return;
+  f.lat = Number(r.lat); f.lon = Number(r.lon); f.label = r.label;
+  f.osmLat = r.osmLat != null ? Number(r.osmLat) : (r.src === "nahsh" ? null : Number(r.lat));
+  f.osmLon = r.osmLon != null ? Number(r.osmLon) : (r.src === "nahsh" ? null : Number(r.lon));
+  f.osmNone = r.src === "nahsh";   // NAH.SH-only-Treffer: keine OSM-Koordinate nachrüsten
+  f.nahsh = r.nahsh || null;   // gemergter NAH.SH-Eintrag direkt mit übernehmen
+  saveAddrFavs(); renderAddrFavs();
+  favDlgAddr.value = f.label;
+  favAresSeq++; favAresList = []; favDlgAres.innerHTML = "";
+  favNahshSt = null;
+  if (r.src === "both" && r.dPair != null && r.dPair > 100)
+    favDlgMsg.textContent = "⚠ Koordinatenabstand OSM ↔ NAH.SH: " + formatDist(r.dPair) +
+      " – übernommen, Quelle unten umschaltbar.";
+  else
+    favDlgMsg.textContent = "";
+  favDlgNahshRender();
+}
+document.getElementById("favDlgOk").addEventListener("click", async () => {
+  const f = addrFavs[favDlgIdx];
+  if (!f) { favDlg.hidden = true; return; }
+  const name = favDlgName.value.trim();
+  const addrText = favDlgAddr.value.trim();
+  if (name) f.name = name;
+  if (addrText && addrText !== (f.label || "")) {   // neue Adresse: freigeben und übernehmen
+    favDlgMsg.textContent = "Prüfe Adresse …";
+    let resolved = parseLocText(addrText);
+    if (!resolved) resolved = await unifiedResolveOne(addrText);
+    if (!resolved) { favDlgMsg.textContent = "Adresse nicht gefunden – bitte ändern."; return; }
+    f.lat = resolved.lat; f.lon = resolved.lon; f.label = resolved.label;
+    f.osmLat = resolved.osmLat != null ? resolved.osmLat : (resolved.src === "nahsh" ? null : resolved.lat);
+    f.osmLon = resolved.osmLon != null ? resolved.osmLon : (resolved.src === "nahsh" ? null : resolved.lon);
+    f.osmNone = resolved.src === "nahsh";   // NAH.SH-only-Favorit: keine OSM-Koordinate nachrüsten
+    f.nahsh = resolved.nahsh || null;   // Treffer aus der einheitlichen Suche direkt übernehmen
+    const d = favNahshDist(f);
+    if (d != null && d > 100)
+      favNahshSt = { loading: false, cands: null, err: "",
+        note: "⚠ Koordinatenabstand OSM ↔ NAH.SH: " + formatDist(d) + " – übernommen, Quelle umschaltbar." };
+    else favNahshSt = null;
+  } else if (!f.label) {
+    f.label = f.name;   // ältere Einträge ohne Adresse: Alias als Adresse führen
+  }
+  saveAddrFavs();
+  favDlg.hidden = true;
+  renderAddrFavs();
+  // geänderte Adresse zugleich als neue Adresse einloggen
+  addrPos = { lat: f.lat, lon: f.lon, label: f.label || f.name };
+  try { localStorage.setItem("kvg-addr", JSON.stringify(addrPos)); } catch (err) {}
+  addrSug.hidden = true;
+  addrSearch.value = f.name;
+  renderAddrChip();
+  locBtn.classList.add("disabled");
+  positionReset();
+  clearStopSearchOnAddrLogin();
+  setLocNote("Adressfavorit aktiv: " + f.name + " · Haltestellen danach sortiert. ✕ im Adressfeld kehrt zum GPS zurück.");
+  renderPanels();
+  openStopListAfterFav();
+});
+document.getElementById("favDlgCancel").addEventListener("click", () => { favDlg.hidden = true; });
+favDlg.addEventListener("keydown", e => { if (e.key === "Escape") favDlg.hidden = true; });
+function toggleAddrFavPanel() {
+  addrFavPanel.hidden = !addrFavPanel.hidden;
+  if (!addrFavPanel.hidden) stopFavPanel.hidden = true;   // beide Panels teilen sich denselben Ort
+  renderAddrFavs();
+}
+addrFavBtn.addEventListener("click", e => { e.stopPropagation(); toggleAddrFavPanel(); });
+document.addEventListener("click", e => {
+  if (!addrFavPanel.hidden && !e.target.closest("#addrFavPanel") && !e.target.closest("#addrFavBtn")) {
+    addrFavPanel.hidden = true;
+  }
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && !addrFavPanel.hidden) addrFavPanel.hidden = true;
+});
+addrFavPanel.addEventListener("click", e => {
+  e.stopPropagation();
+  if (e.target.closest(".ricon")) return;   
+  if (e.target.closest("#addrFavGps")) { gpsFollowOn("addrFav", myPos); gpsTakeOverFor("addrFav"); return; }   // v1.6.77: gruen laeuft laufend nach, solange die Liste offen ist
+  if (e.target.closest("#addrFavGpsClr")) {
+    sortGps.addrFav = null;
+    saveSortGps();
+    renderAddrFavs();
+    setLocNote("GPS-Standort der Adressfavoriten gelöscht – sortiert wieder nach aktueller Position.");
+    return;
+  }
+  const fhb = e.target.closest("[data-fh]");
+  if (fhb) {
+    const p = fhb.dataset.fh.split(":");
+    openFhDlg(p[0], Number(p[1]));
+    return;
+  }
+  const edit = e.target.closest("[data-afedit]");
+  const del = e.target.closest("[data-afdel]");
+  if (edit) {
+    openFavDlg(Number(edit.dataset.afedit));
+    return;
+  }
+  if (del) {
+    const i = Number(del.dataset.afdel);
+    if (confirm("Adressfavorit „" + addrFavs[i].name + "“ löschen?")) {
+      addrFavs.splice(i, 1); saveAddrFavs();
+    }
+    renderAddrFavs();
+    return;
+  }
+  if (e.target.closest("#addrFavSave")) {
+    gpsAddrSaveFlow();   // GPS nötigenfalls einschalten und gute Ortung abwarten, dann Maske
+    return;
+  }
+  const row = e.target.closest("[data-afi]");
+  if (row) {
+    const f = addrFavs[Number(row.dataset.afi)];
+    if (!f) return;
+    addrPos = { lat: f.lat, lon: f.lon, label: f.name };
+    try { localStorage.setItem("kvg-addr", JSON.stringify(addrPos)); } catch (e) {}
+    addrSug.hidden = true;
+    addrSearch.value = f.name;   // über das Adressfeld wieder aufgerufen
+    renderAddrChip();
+    locBtn.classList.add("disabled");
+    positionReset();
+    clearStopSearchOnAddrLogin();
+    setLocNote("Adressfavorit aktiv: " + f.name + " · Haltestellen danach sortiert. ✕ im Adressfeld kehrt zum GPS zurück.");
+    renderPanels();
+    openStopListAfterFav();
+    addrFavPanel.hidden = true;
+  }
+});
+addrFavCount.textContent = addrFavs.length;
+
+// ---------- Haltestellenliste im Hintergrund aktuell halten ----------
+(async function refreshStops() {
+  try {
+    const res = await apiFetch("kvg", STOPS_URL);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (Array.isArray(data.stops) && data.stops.length) {
+      stops = data.stops.map(s => ({
+        shortName: s.shortName, name: s.name,
+        lat: s.latitude / 3600000, lon: s.longitude / 3600000
+      }));
+      for (const d of DB_STOPS) stops.push({ shortName: d.sn, name: d.name, lat: d.lat, lon: d.lon }); // DB-Bahnhöfe erhalten
+      sortStops();
+      setStatus(stops.length + " Haltestellen (live geladen)");
+    }
+  } catch (e) {}
+})();
+
+// ---------- Haltestellensuche ----------
+const search = document.getElementById("stopSearch");
+const sugBox = document.getElementById("suggestions");
+
+// Einmaliger Hinweis unter den Suchfeldern: Liste ist geöffnet, Tastatur bleibt
+// zu – „erneut tippen, um zu schreiben“. Nach der ersten echten Eingabe dauerhaft weg.
+function kbHint(inp) {
+  if (localStorage.getItem("kvg-kbh")) return;
+  const d = document.createElement("div");
+  d.className = "kbhint";
+  d.textContent = "Erneut tippen, um zu schreiben – Liste ist mit dem ersten Eintrag fokussiert.";
+  try { inp.parentNode.insertBefore(d, inp.nextSibling); } catch (e) { return; }
+  setTimeout(() => { try { d.remove(); } catch (e) {} }, 5000);
+}
+function kbHintDone() { try { localStorage.setItem("kvg-kbh", "1"); } catch (e) {} }
+search.addEventListener("input", kbHintDone, { once: true });
+addrSearch.addEventListener("input", kbHintDone, { once: true });
+
+// Handy: beim ersten Antippen eines Suchfelds die Bildschirm-Tastatur unten lassen
+// (Fokus sofort an den ersten Listeneintrag abgeben, Liste öffnet trotzdem); erst der
+// zweite Tipp ins Feld öffnet die Tastatur. Gilt auch fürs programmatische Öffnen.
+let searchFocusArmed = false;
+search.addEventListener("focus", () => {
+  updateSuggestions();
+  if (!searchFocusArmed) {
+    searchFocusArmed = true;
+    setTimeout(() => {
+      // Tastatur unten lassen NUR, wenn die Liste tatsächlich offen ist UND ein
+      // realer erster Eintrag existiert, der den Fokus übernimmt. Sonst: Tastatur
+      // normal öffnen (Arming zurücksetzen) – niemand bleibt ohne Eingabe hängen.
+      if (!search.value && focusFirstRow(sugBox)) {
+        search.blur();
+        kbHint(search);
+      } else searchFocusArmed = false;
+    }, 60);
+  }
+});
+search.addEventListener("blur", () => {
+  if (sugBox.hidden) searchFocusArmed = false;   // Liste zu: beim nächsten Öffnen wieder ohne Tastatur
+});
+let addrFocusArmed = false;
+addrSearch.addEventListener("focus", () => {
+  if (!addrFocusArmed) {
+    addrFocusArmed = true;
+    setTimeout(() => {
+      if (addrSearch.value) return;   // schon Text im Feld: Tastatur lassen
+      // Tastaturloses Öffnen nur, wenn eine echte Liste aufklappt: Sind Adress-
+      // favoriten vorhanden, dienen sie als Platzhalter-Einträge (⭐, antippen
+      // übernimmt). Ohne Favoriten gibt es keine Liste -> Tastatur öffnet normal.
+      showAddrFavSug();
+      if (focusFirstRow(addrSug)) {
+        addrSearch.blur();
+        kbHint(addrSearch);
+      } else addrFocusArmed = false;
+    }, 60);
+  }
+});
+addrSearch.addEventListener("blur", () => {
+  if (addrSug.hidden) addrFocusArmed = false;
+});
+document.getElementById("ddBtn").addEventListener("click", () => {
+  if (!sugBox.hidden) { sugBox.hidden = true; return; }
+  search.blur();
+  updateSuggestions();
+  focusFirstRow(sugBox);
+});
+// Nach der Wahl eines Favoriten (Adresse oder Station) klappt die
+// Haltestellenliste automatisch auf – wie ein Druck auf ▾ – und zeigt
+// sofort die nach dem neuen Standort sortierten Stationen.
+function openStopListAfterFav() {
+  search.blur();
+  updateSuggestions();
+  focusFirstRow(sugBox);
+}
+// Adressfavoriten als Auswahl-Liste anzeigen (leeres Suchfeld), wie beim
+// fokussieren, aber auch ohne Tastatur-Logik aufrufbar
+function showAddrFavSug() {
+  if (!addrFavs.length) { addrSug.hidden = true; return false; }
+  const aOrigin = sortGpsOrigin("addrFav");
+  const aOrder = addrFavs.map((f, i) => ({ f, i }));
+  if (aOrigin) aOrder.sort((a, b) => dist(aOrigin, a.f) - dist(aOrigin, b.f));
+  addrSug.innerHTML = aOrder.map(({ f, i }) =>
+    '<div data-favsel="' + i + '" class="favhit" tabindex="0" title="Adressfavorit als Standort übernehmen">' +
+    '<span>⭐ ' + escapeHtml(f.name) + '</span>' +
+    '<span class="atype">' + escapeHtml(f.label || "") + '</span></div>').join("");
+  addrSug.hidden = false;
+  return true;
+}
+// ▾ neben der Adresssuche: Vorschlags-Liste ein-/ausblenden (analog zur
+// Haltestellenliste). Mit Suchtext werden Adressvorschläge gesucht, ohne
+// Text die Adressfavoriten angezeigt.
+document.getElementById("addrDdBtn").addEventListener("click", () => {
+  if (!addrSug.hidden) { addrSug.hidden = true; return; }
+  addrSearch.blur();
+  const q = addrSearch.value.trim();
+  if (q) { searchAddress(q).then(() => focusFirstRow(addrSug)); return; }
+  if (showAddrFavSug()) focusFirstRow(addrSug);
+});
+
+// ---------- Haltestellensuche: ab 1 Buchstabe, Wortanfang, Tippfehler-Toleranz ----------
+function wordsOf(name) {
+  return name.toLowerCase().split(/[^a-zäöüß0-9]+/).filter(Boolean);
+}
+function lev1(a, b) {   // true, wenn max. 1 Buchstabe fehlt/falsch/zu viel ist
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0, j = 0, diff = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { i++; j++; continue; }
+    if (++diff > 1) return false;
+    if (a.length > b.length) i++;
+    else if (b.length > a.length) j++;
+    else { i++; j++; }
+  }
+  return true;
+}
+function searchHits(q) {
+  const qs = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const startHits = [], subHits = [], typoHits = [];
+  for (const s of stops) {
+    const name = s.name.toLowerCase();
+    const words = wordsOf(s.name);
+    let tier = -1;   // bester Rang über alle Suchwörter
+    let ok = true;
+    for (const qw of qs) {
+      let t = -1;
+      if (name.startsWith(qw) || s.shortName.toLowerCase().startsWith(qw)) t = 0;
+      else if (words.some(w => w.startsWith(qw))) t = 0;
+      else if (qw.length >= 3) {
+        if (name.includes(qw)) t = 1;
+        else if (words.some(w => (w.length >= qw.length - 1 && w.length <= qw.length + 1 && lev1(w, qw)) ||
+                                lev1(w.slice(0, qw.length), qw))) t = 2;
+      }
+      if (t < 0) { ok = false; break; }   // ein Suchwort passt nicht: raus
+      tier = Math.max(tier, t);
+    }
+    if (!ok) continue;
+    (tier === 0 ? startHits : tier === 1 ? subHits : typoHits).push({ s: s, tier: tier });
+  }
+  return [...startHits, ...subHits, ...typoHits];
+}
+
+// Liste in 10er-Schritten rendern: erst die nächsten/vordersten Stationen,
+// weitere Zeilen entstehen erst beim Scrollen (spart Renderzeit und Abfragen)
+let sugHits = [], sugRendered = 0;
+// v1.4.14: Donkey-Leihstationen (🚲) als eigene Treffer der Haltestellen-Suche:
+// gefiltert wie die Haltestellen (Wortanfang vor enthält) und gemeinsam mit
+// ihnen sortiert; je Zeile die Anzahl der dort stehenden freien Räder. Der Feed
+// wird beim ersten Bedarf geladen, danach aus dem Donkey-Cache gezeichnet.
+let mmSugDkTs = 0;
+function mmSugStations(q) {
+  const d = donkeyCache && donkeyCache.d;
+  if (!d || !Array.isArray(d.s)) { mmSugWarmDonkey(); return []; }
+  const ql = (q || "").toLowerCase();
+  const out = [];
+  for (const s of d.s) {
+    if (!s || s.lat == null || s.lon == null) continue;
+    const nm = String(s.name || "").toLowerCase();
+    const tier = !ql ? 0 : nm.indexOf(ql) === 0 ? 0 : nm.indexOf(ql) >= 0 ? 1 : -1;
+    if (tier < 0) continue;
+    // v1.4.18: Zähler je Station für die zweite Trefferzeile: freie E-Bikes mit
+    // mindestens 40 % Akkustand und freie Standardräder (alle Werte nur freie Räder)
+    let nBikes = 0, nEb40 = 0, nBstd = 0;
+    for (const v of (d.v || [])) {
+      if (!v || v.st !== s.id || (v.t !== "bike" && v.t !== "ebike") || v.rs || v.dis) continue;
+      nBikes++;
+      if (v.t === "ebike") { if (v.fu != null && v.fu >= 40) nEb40++; }
+      else nBstd++;
+    }
+    out.push({ dk: true, id: s.id, name: s.name || "Leihstation", lat: s.lat, lon: s.lon,
+      cap: s.cap != null ? s.cap : null, tier: tier, nBikes: nBikes, nEb40: nEb40, nBstd: nBstd });
+  }
+  return out;
+}
+function mmSugWarmDonkey() {   // Feed einmal laden und die Trefferliste dann neu aufbauen
+  if (donkeyCache && donkeyCache.d) return;
+  const now = Date.now();
+  if (now - mmSugDkTs < 60000) return;   // Proxy nicht erreichbar: nur einmal pro Minute erneut probieren
+  mmSugDkTs = now;
+  donkeyData(true).then(ok => { if (ok && !sugBox.hidden) updateSuggestions(); });
+}
+function rowHTML(s, pos) {
+  if (s && s.rs) return rsRowHTML(s, pos);   // v1.5.0: Fern-Station (LocMatch-Treffer auswärts, eigener Reiter)
+  if (s && s.dk) {   // v1.4.14: Donkey-Leihstation: eigenes Symbol, eigener Reiter (kein Haltestellen-Enrich)
+    // v1.4.18: zweizeilig, zweite Zeile mit den freien Rädern der Station:
+    // E-Bikes mit mindestens 40 % Akku, dahinter die freien Standardräder.
+    const air = pos ? dist(pos, s) * 1.3 : 0;
+    const walk = pos ? "~" + formatDist(air) + " · " + Math.ceil(air / (WALK_SPEED_KMH * 1000 / 60)) + " min (Luftlinie)" : "";
+    const eb40 = s.nEb40 != null ? "⚡ " + s.nEb40 + " E-Bikes ≥ 40 % Akku" : "";
+    const bstd = s.nBstd != null ? "🚲 " + s.nBstd + (s.nBstd === 1 ? " Standardrad" : " Standardräder") : "";
+    const info = [eb40, bstd, walk, "Leihstation"].filter(Boolean).join(" · ");
+    return '<div data-dk="' + escapeHtml(s.id) + '">' +
+      '<div class="srow"><span class="sname">🚲 ' + escapeHtml(s.name) + "</span></div>" +
+      '<div class="srowmeta">' + escapeHtml(info) + "</div>" +
+      "</div>";
+  }
+  // v1.4.18: zweizeilig: Symbol und Name oben (rechts die Karten-, Favoriten- und
+  // Neuladen-Symbole), Entfernung samt Gehzeit darunter, Abfahrten wie gehabt darunter
+  const air = pos ? dist(pos, s) * 1.3 : 0;
+  const meta = pos ? "~" + escapeHtml(formatDist(air) + " · " + Math.ceil(air / (WALK_SPEED_KMH * 1000 / 60)) + " min (Luftlinie)") : "";
+  return '<div data-sn="' + escapeHtml(s.shortName) + '">' +
+    '<div class="srow"><span class="sname">' + (isDB(s.shortName) ? "🚆 " : "🚌 ") + escapeHtml(s.name) + "</span>" +   // v1.4.14: Symbol je Zeile (Bahn/Bus)
+    '<span class="srowact">' +
+    routeIconHTML(s, "Diese Haltestelle an eine externe Karten-App übergeben (z. B. Google Maps)") +
+    starHTML(s.shortName) +
+    '<button class="rowref" data-ref="' + escapeHtml(s.shortName) +
+      '" title="Nur diese Haltestelle neu abfragen">↻</button></span></div>' +
+    (meta ? '<div class="srowmeta">' + meta + "</div>" : "") +
+    '<small class="rowinfo dim" data-sn="' + escapeHtml(s.shortName) + '">Daten werden beim Sichtbarwerden geladen …</small>' +
+    "</div>";
+}
+function renderMoreRows(n) {
+  if (sugRendered >= sugHits.length) return;
+  const pos = listPos();
+  const end = Math.min(sugRendered + (n || SUGGEST_CHUNK_ROWS), sugHits.length);
+  let html = "";
+  for (let i = sugRendered; i < end; i++) html += rowHTML(sugHits[i], pos);
+  sugBox.insertAdjacentHTML("beforeend", html);
+  sugRendered = end;
+}
+
+/* v1.4.18: Quellen-Filter DB / ÖPNV / MM der Stationssuche. Drei Knöpfe links
+   neben dem ⭐-Knopf der Haltestellenfavoriten; standardmäßig alles an. Ein
+   ausgeschalteter Knopf nimmt seine Quelle aus der aufklappenden Trefferliste
+   heraus. Sonderfall: Sind alle drei aus, zählt das wie alle an (die Liste wird
+   nie leer).
+   v1.6.65 (Timo-Wunsch 27.11.2026 abends): DB und ÖPNV laufen IMMER mit (die
+   beiden Knöpfe sind weg), MM ist ein Einschalter für die Donkey-Leihstationen
+   und standardmäßig AUS. SUGFILTER-START */
+const sugFilter = { db: true, opnv: true, mm: false };
+const SUG_FILTER_BTNS = [["sfMm", "mm"]];
+function sugTypeAllowed(s) {   // s: Haltestelle (shortName, DB:-Präfix = Bahn) oder Donkey-Station (dk:true)
+  if (s && s.dk) return sugFilter.mm;   // Donkey-Zeilen nur auf Wunsch (MM-Knopf)
+  return true;   // v1.6.65: Bahnhöfe und Busse stehen immer in der Trefferliste
+}
+function sugDkOn() {   // Donkey-Zeilen in die Trefferliste aufnehmen?
+  return sugFilter.mm;
+}
+function updateSugFilterBtns() {
+  SUG_FILTER_BTNS.forEach(pair => {
+    const b = document.getElementById(pair[0]);
+    if (!b) return;
+    b.classList.toggle("off", !sugFilter[pair[1]]);
+    b.setAttribute("aria-pressed", sugFilter[pair[1]] ? "true" : "false");
+  });
+}
+SUG_FILTER_BTNS.forEach(pair => {
+  const b = document.getElementById(pair[0]);
+  if (!b) return;
+  b.addEventListener("click", () => {
+    sugFilter[pair[1]] = !sugFilter[pair[1]];
+    updateSugFilterBtns();
+    if (!sugBox.hidden) updateSuggestions();   // Trefferliste sofort neu aufbauen
+  });
+});
+updateSugFilterBtns();
+/* SUGFILTER-END */
+
+/* v1.6.60 DEPMODE-START: Verkehrsmittel-Filter der Abfahrtslisten (Timo-Wunsch
+   27.11.2026). An starken Stationen (z. B. Hamburg Hbf) laufen Züge, S-/U-Bahn,
+   Stadtbusse und Fernbusse in EINEM Abfahrts-Board durcheinander; NAH.SH führt
+   sie als getrennte Stationen (der ZOB ist eine eigene Station), aber das
+   Board mischt die Produktarten. Der Filter gliedert die ANZEIGE: Alle
+   (Standard), Züge (ICE, IC/EC/RJ, RE, RB), Busse (Stadtbus, Tram, S- und
+   U-Bahn, Schiffe) und Fernbusse (Fernreisezüge/Fernbusse, z. B. FLX).
+   Er greift rein darstellerisch in busLinesHTML, also in der Trefferliste der
+   Stationssuche und in der Abfahrtsliste des Stationsreiters (inklusive
+   Fern-Stations-Reitern); Prüfungen, Alarme und Datenhaltung bleiben
+   unangetastet, es wird nur gefiltert, was auf dem Bildschirm steht.
+   Verkehrsmittel je Abfahrt: HAFAS-cls-Bitmaske, wo die Quelle sie liefert
+   (NAH.SH/DB: 1 = ICE, 2 = IC/EC/RJ, 4 = Fernreisezug/Fernbus, 8 = RE/RB,
+   16 = S-Bahn, 32 = Bus, 64 = Schiff, 128 = U-Bahn, 256 = Tram); ohne cls
+   entscheidet eine Heuristik über den Liniennamen. Der Filter reist im
+   Zustand-Export mit (kvg-depfilter). */
+const DEP_MODES = ["all", "train", "bus", "fern"];
+const DEP_MODE_LABEL = { all: "Alle", train: "Züge", bus: "Busse", fern: "Fernbusse" };
+const DEP_MODE_BTN = { all: "🚏 Alle", train: "🚆 Züge", bus: "🚌 Busse", fern: "🚌 Fernbusse" };
+const DEP_MODE_TIP = {
+  all: "Alle Verkehrsmittel anzeigen (Standard)",
+  train: "Nur Züge (ICE, IC/EC/RJ, RE, RB)",
+  bus: "Nur Busse (Stadtbus, Tram, S- und U-Bahn, Schiffe)",
+  fern: "Nur Fernbusse (Fernreisezüge, z. B. FLX)"
+};
+let depFilter = DEP_MODES.indexOf(localStorage.getItem("kvg-depfilter")) >= 0
+  ? localStorage.getItem("kvg-depfilter") : "all";
+function depModeOf(d) {   // Verkehrsmittel-Klasse einer Abfahrt: cls first, sonst Linienname
+  if (d && d.mode) return d.mode;                        // Quelle hat selbst klassifiziert (VBB product)
+  const c = Number(d && d.cls);
+  if (isFinite(c) && c > 0) {
+    if (c === 4) return "fern";                        // Fernreisezug (Fernbus, z. B. FLX 10/20)
+    if (c === 1 || c === 2 || c === 8) return "train"; // ICE / IC, EC, RJ / RE, RB
+    return "bus";                                       // S-Bahn, Bus, Schiff, U-Bahn, Tram
+  }
+  const l = String((d && d.line) || "").trim();
+  if (/^(ICE|ICD|IC|EC|ECE|RJ|TGV|THA|EN|NJ|CJX|REX|IRE|RE|RB|SEV|SSE|ME|WB|ALX|MSB)/i.test(l)) return "train";
+  if (/^(FLX|FERN|IC ?BUS)/i.test(l)) return "fern";
+  return "bus";   // S1/U2/4/X35/N8 und alle unklaren Linien zaehlen zum Bus-Filter
+}
+function depFilterOk(d) { return depFilter === "all" || depModeOf(d) === depFilter; }
+function updateDepFilterBtns() {
+  document.querySelectorAll("button[data-depmode]").forEach(b => {
+    b.textContent = DEP_MODE_BTN[depFilter];
+    b.title = "Verkehrsmittel-Filter: " + DEP_MODE_TIP[depFilter] +
+      ". Antippen wechselt: Alle, Züge, Busse (inklusive Tram, S- und U-Bahn), Fernbusse.";
+    b.classList.toggle("on", depFilter !== "all");
+  });
+  const sb = document.getElementById("sfMode");
+  if (sb) {
+    sb.textContent = DEP_MODE_BTN[depFilter];
+    sb.classList.toggle("off", false);
+    sb.setAttribute("aria-pressed", depFilter === "all" ? "false" : "true");
+  }
+}
+function cycleDepFilter() {
+  depFilter = DEP_MODES[(DEP_MODES.indexOf(depFilter) + 1) % DEP_MODES.length];
+  try { localStorage.setItem("kvg-depfilter", depFilter); } catch (e) {}
+  updateDepFilterBtns();
+  renderPanels();      // Stationsreiter (inklusive Fern-Stations-Reitern) neu zeichnen
+  renderViews();       // Trefferzeilen der Stationssuche neu zeichnen
+}
+(function () {
+  const b = document.getElementById("sfMode");
+  if (b) b.addEventListener("click", cycleDepFilter);
+})();
+updateDepFilterBtns();
+/* DEPMODE-END */
+
+/* v1.5.0 REM-START: Fern-Stationen in der Stationssuche (bundesweit über
+   NAH.SH-LocMatch) und regionale Live-Dienste (Facelift-System).
+   Ab drei Buchstaben fragt die Stationssuche zusätzlich den NAH.SH-Stations-
+   finder ab; Treffer außerhalb Kiels erscheinen als eigene Fern-Stations-
+   Zeilen (🚏-Symbol, Name, Luftlinie, Kurzzeichen des Live-Dienstes) unter
+   den Kieler Treffern. Antippen öffnet einen Stations-Reiter, dessen
+   Abfahrten zuerst den regionalen Live-Dienst der Region fragen
+   (VBB Berlin/Brandenburg, VVS Raum Stuttgart, DVB Dresden; Kiel läuft
+   wie gehabt direkt über die KVG) und sonst über den deutschlandweiten
+   Fallback (NAH.SH-HAFAS) laufen: Fahrplan bundesweit, Echtzeit, soweit
+   der Regionaldienst sie nicht selbst hergibt. */
+const RS_PREFIX = "RS:";          // Kennzeichen einer Fern-Station im Reiter-System
+const RS_MIN_CHARS = 3;           // ab so vielen Buchstaben wird LocMatch gefragt
+const RS_MAX_HITS = 6;            // höchstens so viele Fern-Stationen je Suche
+const RS_CACHE_TTL = 600000;      // LocMatch-Treffer 10 Minuten im Cache (Rate-Schutz)
+const RS_SVC_LABEL = { nahsh: "nah.sh", vbb: "VBB", vvs: "VVS", mvv: "MVV", dvb: "DVB" };
+function svcForCoords(lat, lon) {   // Facelift: regionaler Live-Dienst je Grob-BBox, sonst nah.sh
+  if (lat >= 51.2 && lat <= 53.7 && lon >= 11.1 && lon <= 14.9) return "vbb";   // Berlin/Brandenburg
+  if (lat >= 47.9 && lat <= 49.5 && lon >= 8.6  && lon <= 10.4) return "vvs";   // Stuttgart-Region
+  if (lat >= 47.75 && lat <= 48.6 && lon >= 10.95 && lon <= 12.15) return "mvv";   // München und Umland (Freising bis Ebersberg, ohne Augsburg)
+  if (lat >= 50.8 && lat <= 51.3 && lon >= 13.0 && lon <= 14.3) return "dvb";   // Raum Dresden
+  return "nahsh";
+}
+const isRS = sn => String(sn || "").indexOf(RS_PREFIX) === 0;
+const remoteStops = new Map();    // "RS:<extId>" -> Fern-Station {shortName,name,lat,lon,lid,extId,svc,rId}
+const rsSearchCache = new Map();  // Suchtext (klein) -> { hits: [Fern-Station], ts }
+let rsSearchTimer = null, rsSearchSeq = 0;
+// Kiels DB-Stationen stecken schon fest in der Liste: deren NAH.SH-ExtIds nicht doppeln
+const RS_KNOWN_EXT = new Set((DB_STOPS || []).map(d => {
+  const m = String(d.lid || "").match(/@L=(\d+)/);
+  return m ? m[1] : null;
+}).filter(Boolean));
+function rsNorm(s) {   // eingabefest normalisieren (Kleinbuchstaben, nur Buchstaben/Ziffern)
+  return String(s || "").toLowerCase().replace(/[^a-z0-9äöüß]/g, "");
+}
+function rsFold(s) {   // zusätzlich Umlaute/transkribierte Formen angleichen (muenchen = münchen)
+  return rsNorm(s).replace(/ü/g, "u").replace(/ö/g, "o").replace(/ä/g, "a").replace(/ß/g, "s")
+    .replace(/ue/g, "u").replace(/oe/g, "o").replace(/ae/g, "a").replace(/ss/g, "s");
+}
+function rsNormalizeHit(h) {   // LocMatch-/gespeicherter Treffer -> Station im Register (einmalig)
+  let s = remoteStops.get(h.shortName);
+  if (!s) {
+    s = { shortName: h.shortName, name: h.name || "", lat: h.lat, lon: h.lon,
+      lid: h.lid || "", extId: h.extId || "", svc: h.svc || svcForCoords(h.lat, h.lon),
+      rId: h.rId || null, rs: true };
+    remoteStops.set(h.shortName, s);
+  } else {
+    if (h.name) s.name = h.name;
+    if (h.lat != null) s.lat = h.lat;
+    if (h.lon != null) s.lon = h.lon;
+    if (h.lid) s.lid = h.lid;
+    if (h.svc) s.svc = h.svc;
+    if (h.rId) s.rId = h.rId;
+  }
+  return s;
+}
+function rsRowHTML(s, pos) {   // v1.5.0: zweizeilige Fern-Stations-Zeile mit Kurzzeichen rechts
+  const meta = [];
+  if (pos) {
+    const air = dist(pos, s) * 1.3;
+    meta.push("~" + formatDist(air) + " · ~" + Math.ceil(air / (WALK_SPEED_KMH * 1000 / 60)) + " min (Luftlinie)");
+  }
+  meta.push("Fern-Station");
+  return '<div data-rs="' + escapeHtml(s.shortName) + '" title="Fern-Station öffnen: Live-Abfahrten über ' +
+    escapeHtml(RS_SVC_LABEL[s.svc] || "nah.sh") + ' (regionale Quelle zuerst, sonst nah.sh-Fallback)">' +
+    '<div class="srow"><span class="sname">🚏 ' + escapeHtml(s.name) + "</span>" +
+    '<span class="srowact">' +
+    routeIconHTML(s, "Fern-Station an eine externe Karten-App übergeben") +
+    starHTML(s.shortName) +   // v1.6.68: Favoritenstern auch beim Fern-Treffer (dieselbe Liste wie alle Stationen)
+    '<span class="regsvc d' + (s.svc || "nahsh") + '" title="Live-Dienst: ' + escapeHtml(RS_SVC_LABEL[s.svc] || "nah.sh") + '">' +
+    escapeHtml(RS_SVC_LABEL[s.svc] || "nah.sh") + "</span></span></div>" +
+    '<div class="srowmeta">' + escapeHtml(meta.join(" · ")) + "</div>" +
+    "</div>";
+}
+async function rsSearch(q) {   // NAH.SH-LocMatch deutschlandweit (nur Stationen), gecached
+  q = String(q || "").trim();
+  if (q.length < RS_MIN_CHARS || listMode === "flat") return;
+  const key = q.toLowerCase();
+  const c = rsSearchCache.get(key);
+  if (c) { if (!sugBox.hidden) updateSuggestions(); return; }   // Cache (auch leer) genügt
+  const seq = ++rsSearchSeq;
+  try {
+    const res = await routeHafas("LocMatch", { input: { field: "S", loc: { name: q, type: "S" } } });
+    if (seq !== rsSearchSeq) return;
+    const hits = [], seen = new Set();
+    const qF = rsFold(q);
+    for (const x of ((res.match && res.match.locL) || [])) {
+      if (!x || x.type !== "S" || !x.lid || seen.has(x.lid)) continue;
+      seen.add(x.lid);
+      const extM = String(x.lid).match(/@L=(\d+)/);
+      const crd = x.crd || {};
+      if (!extM || !/^\d+$/.test(extM[1]) || crd.y == null || crd.x == null) continue;
+      const nm = String(x.name || "").replace(/…/g, "").trim();
+      if (!nm) continue;
+      if (qF && rsFold(nm).indexOf(qF) < 0) continue;   // nur Treffer, die zur Eingabe passen
+      const lat = crd.y / 1e6, lon = crd.x / 1e6;
+      if (RS_KNOWN_EXT.has(extM[1])) continue;   // Kiels DB-Stationen stecken schon fest in der Liste
+      let dup = false;   // Doppelung zu Kieler Haltestellen in unmittelbarer Nähe vermeiden
+      for (const st of stops) {
+        if (isRS(st.shortName) || st.lat == null || st.lon == null) continue;
+        if (dist(st, { lat: lat, lon: lon }) < 400 &&
+            rsFold(st.name).slice(0, 5) === rsFold(nm).slice(0, 5)) { dup = true; break; }
+      }
+      if (dup) continue;
+      hits.push(rsNormalizeHit({ shortName: RS_PREFIX + extM[1], name: nm, lat: lat, lon: lon,
+        lid: String(x.lid), extId: extM[1] }));
+      if (hits.length >= RS_MAX_HITS) break;
+    }
+    if (rsSearchCache.size > 40) {   // Cache begrenzen
+      const k0 = rsSearchCache.keys().next().value;
+      if (k0 != null) rsSearchCache.delete(k0);
+    }
+    rsSearchCache.set(key, { hits: hits, ts: Date.now() });
+    if (seq === rsSearchSeq && !sugBox.hidden &&
+        String(search.value || "").trim().toLowerCase() === key) updateSuggestions();
+  } catch (e) {   // LocMatch nicht erreichbar: still bleiben (Kiel-Treffer funktionieren weiter)
+    if (seq === rsSearchSeq) rsSearchCache.set(key, { hits: [], ts: Date.now() });
+  }
+}
+search.addEventListener("input", () => {   // v1.5.0: Fern-Suche entprellt hinter der lokalen Suche her
+  clearTimeout(rsSearchTimer);
+  rsSearchTimer = setTimeout(() => rsSearch((search.value || "").trim()), 400);
+});
+/* v1.6.34: Aktive Adresse weit weg von Kiel - Fern-Stationen in ihrem Umkreis
+ * automatisch nachladen (LocMatch mit dem Ort aus dem Adresslabel), damit die
+ * Liste bei einer Hamburger Adresse auch den Hamburger Hbf zeigt statt nur
+ * der 100 km entfernten Kieler Haltestellen (Timo-Befund 26.11.2026 abends). */
+const RS_ADDR_MIN_KM = 15;     // naechster Kiel-Halt weiter als das: Umkreissuche starten
+const RS_ADDR_NEAR_KM = 30;    // nur Fern-Stationen in diesem Radius um die Adresse
+const RS_ADDR_MAX_HITS = 8;    // Treffer je Adresse
+function rsAddrCityOf(label) {   // Ort aus Adresslabel ("Strasse 5, 20095 Hamburg" -> "Hamburg")
+  const seg = String(label || "").split(",").map(s => s.trim()).filter(Boolean);
+  for (let i = seg.length - 1; i >= 0; i--) {
+    const c = seg[i].replace(/^\s*(plz\s+)?\d{4,5}\s+/i, "").trim();
+    if (c && !/^\d/.test(c)) return c.slice(0, 40);
+  }
+  return "";
+}
+function rsAddrCacheKey(addr) {   // grob gerastert (ca. 1 km): eine Suche je Standort-Grobzelle
+  return "addr:" + (Math.round(addr.lat * 100) / 100) + "," + (Math.round(addr.lon * 100) / 100);
+}
+function rsAddrNearHits(addr) {   // gecachte Treffer der Umkreissuche (oder [])
+  if (!addr) return [];
+  const c = rsSearchCache.get(rsAddrCacheKey(addr));
+  return (c && c.addr && Date.now() - c.ts < RS_CACHE_TTL) ? c.hits : [];
+}
+async function rsAddrNear(addr) {   // LocMatch mit dem Ort der Adresse + Umkreis-Filter
+  if (!addr || addr.gps || listMode === "flat") return;
+  if (addr.lat == null || addr.lon == null) return;
+  let dmin = Infinity;   // Entfernung zum naechsten Kiel-Halt (ohne Fern-Stationen)
+  for (const st of stops) {
+    if (isRS(st.shortName) || st.lat == null || st.lon == null) continue;
+    const d = dist(addr, st);
+    if (d < dmin) dmin = d;
+  }
+  if (dmin <= RS_ADDR_MIN_KM * 1000) return;   // Kiel-Umfeld: lokale Liste reicht
+  const key = rsAddrCacheKey(addr);
+  if (rsSearchCache.get(key)) return;   // laeuft schon oder lief (auch leer: 10 min Ruhe)
+  rsSearchCache.set(key, { hits: [], ts: Date.now(), addr: true });
+  const q = rsAddrCityOf(addr.label);
+  if (q.length < RS_MIN_CHARS) return;
+  try {
+    const res = await routeHafas("LocMatch", { input: { field: "S", loc: { name: q, type: "S" } } });
+    const hits = [], seen = new Set();
+    for (const x of ((res.match && res.match.locL) || [])) {
+      if (!x || x.type !== "S" || !x.lid || seen.has(x.lid)) continue;
+      seen.add(x.lid);
+      const extM = String(x.lid).match(/@L=(\d+)/);
+      const crd = x.crd || {};
+      if (!extM || !/^\d+$/.test(extM[1]) || crd.y == null || crd.x == null) continue;
+      const nm = String(x.name || "").replace(/…/g, "").trim();
+      if (!nm) continue;
+      const lat = crd.y / 1e6, lon = crd.x / 1e6;
+      if (dist(addr, { lat: lat, lon: lon }) > RS_ADDR_NEAR_KM * 1000) continue;   // Umkreis
+      if (RS_KNOWN_EXT.has(extM[1])) continue;   // Kiels DB-Stationen stecken schon fest in der Liste
+      let dup = false;
+      for (const st of stops) {
+        if (isRS(st.shortName) || st.lat == null || st.lon == null) continue;
+        if (dist(st, { lat: lat, lon: lon }) < 400 &&
+            rsFold(st.name).slice(0, 5) === rsFold(nm).slice(0, 5)) { dup = true; break; }
+      }
+      if (dup) continue;
+      hits.push(rsNormalizeHit({ shortName: RS_PREFIX + extM[1], name: nm, lat: lat, lon: lon,
+        lid: String(x.lid), extId: extM[1] }));
+      if (hits.length >= RS_ADDR_MAX_HITS) break;
+    }
+    hits.sort((a, b) => dist(addr, a) - dist(addr, b));   // naechste Station der Adresse zuerst
+    rsSearchCache.set(key, { hits: hits, ts: Date.now(), addr: true });
+    if (listPos() === addr && !sugBox.hidden && !String(search.value || "").trim())
+      updateSuggestions();   // Liste steht schon offen: Treffer sofort einmischen
+  } catch (e) {   // LocMatch nicht erreichbar: still bleiben, 10 min nicht erneut probieren
+    rsSearchCache.set(key, { hits: [], ts: Date.now(), addr: true });
+  }
+}
+function openRemoteTab(s) {   // v1.5.0: Fern-Station als eigener Reiter (wie selectStop)
+  if (!s) return;
+  sugBox.hidden = true;
+  search.value = s.name;
+  updateStopClear();
+  const i = tabs.findIndex(t => t.sn === s.shortName);
+  if (i < 0) {
+    tabs.push({ sn: s.shortName, name: s.name, trips: [], activeTrip: -1,
+      uid: newTabUid(), remote: s });
+    activateTab(tabs.length - 1);
+  } else {
+    tabs[i].remote = s;
+    activateTab(i);
+  }
+}
+function rsRestoreTab(t) {   // v1.5.0: gespeicherten Fern-Stations-Reiter nach Neustart/Import wiederherstellen
+  const r = t.remote || {};
+  const sn = t.sn || r.shortName;
+  if (!sn || !isRS(sn)) return;
+  const s = rsNormalizeHit({ shortName: sn, name: r.name || t.name || "",
+    lat: r.lat, lon: r.lon, lid: r.lid || "", extId: r.extId || String(sn).slice(RS_PREFIX.length),
+    svc: r.svc, rId: r.rId || null });
+  if (!tabs.some(x => x.sn === s.shortName))
+    tabs.push({ sn: s.shortName, name: t.name || s.name, uid: t.uid || newTabUid(),
+      trips: [], activeTrip: -1, remote: s });
+}
+/* REM-END */
+function updateSuggestions() {
+  searchIndex = -1;
+  updateGpsBtns();   // GPS-Knöpfe stets zuerst prüfen (gelb, wenn die Position weggewandert ist)
+  if (!stops.length) { sugBox.hidden = true; return; }
+  if (listMode === "flat") { sugHits = []; sugRendered = 0; buildFlatList(); return; }
+  const pos = listPos();
+  const q = search.value.trim().toLowerCase();
+  let hits = q.length ? searchHits(q).filter(h => sugTypeAllowed(h.s))          // v1.4.18: Quellen-Filter
+    : stops.map(s => ({ s: s, tier: 0 })).filter(h => sugTypeAllowed(h.s));
+  if (sugDkOn())    // v1.4.18: Donkey-Zeilen nur bei freigegebenem MM-Filter (alles aus = alles an)
+    hits = hits.concat(mmSugStations(q).map(s => ({ s: s, tier: s.tier })));   // v1.4.14: Donkey-Leihstationen (🚲) mit in die Trefferliste
+  if (q.length >= RS_MIN_CHARS) {   // v1.5.0: Fern-Stationen aus dem LocMatch-Cache, ganz unten in der Liste
+    const rc = rsSearchCache.get(q);
+    if (rc && rc.hits.length)
+      hits = hits.concat(rc.hits.filter(sugTypeAllowed).map(s => ({ s: s, tier: 2 })));
+  }
+  if (!q.length && addrPos && pos === addrPos) {   // v1.6.34: aktive Adresse = Listen-Ursprung
+    const ah = rsAddrNearHits(addrPos);   // Fern-Stationen um die Adresse, Distanz-Sortierung gilt
+    if (ah.length) hits = hits.concat(ah.filter(sugTypeAllowed).map(s => ({ s: s, tier: 0 })));
+    rsAddrNear(addrPos);   // ggf. erst suchen (fire-and-forget, Cache schuetzt)
+  }
+  if (!hits.length) { sugBox.hidden = true; return; }
+  if (pos && q.length) {
+    // Suchtreffer: Haltestellenfavoriten zuerst (als ⭐ markiert), danach die
+    // Relevanz-Stufe (Wortanfang vor enthält vor Tippfehler) und erst innerhalb
+    // derselben Stufe nach Entfernung – die passendsten Treffer stehen oben.
+    hits = hits.slice().sort((a, b) =>
+      (favs.includes(a.s.shortName) ? 0 : 1) - (favs.includes(b.s.shortName) ? 0 : 1) ||
+      a.tier - b.tier ||
+      dist(pos, a.s) - dist(pos, b.s));
+  } else if (pos) {
+    hits = hits.slice().sort((a, b) => dist(pos, a.s) - dist(pos, b.s));
+  }
+  sugHits = hits.map(h => h.s);
+  sugRendered = 0;
+  sugBox.innerHTML = "";
+  sugBox.hidden = false;
+  sugBox.scrollTop = 0;
+  renderMoreRows(SUGGEST_CHUNK_ROWS);   // die nächsten Treffer zuerst
+  if (pos) enrichVisible(false);   // auch während der Suche laden
+}
+
+// Tastatursteuerung der Haltestellenliste – gilt für Fokus im Suchfeld
+// oder Fokus auf einem Listeneintrag (mobiles Öffnen ohne Tastatur)
+function handleSugNav(e) {
+  const items = [...sugBox.querySelectorAll("div[data-sn], div[data-fsn], div[data-dk], div[data-rs]")];   // v1.5.0: auch Fern-Stationen
+  if (sugBox.hidden || !items.length) return;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    searchIndex = e.key === "
