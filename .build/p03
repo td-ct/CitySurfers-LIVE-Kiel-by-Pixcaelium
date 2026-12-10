@@ -1,0 +1,1607 @@
+ArrowDown"
+      ? Math.min(searchIndex + 1, items.length - 1)
+      : Math.max(searchIndex - 1, 0);
+    items.forEach((el, i) => el.classList.toggle("active", i === searchIndex));
+    items[searchIndex].focus({ preventScroll: false });
+    items[searchIndex].scrollIntoView({ block: "nearest" });
+  } else if (e.key === "Enter") {
+    const el = searchIndex >= 0 ? items[searchIndex] : items[0];
+    if (el && el.dataset.ftrip) {   // Flachmodus-Zeile: Station + Buslinie
+      const [fSn, fId] = el.dataset.ftrip.split("~");
+      selectBus(fSn, fId);
+      selectTrip(fSn, fId);
+      sugBox.hidden = true;
+      return;
+    }
+    if (el && el.dataset.dk) { openMMTabById(el.dataset.dk); sugBox.hidden = true; return; }   // v1.4.14: Donkey-Leihstation
+    if (el && el.dataset.rs) { openRemoteTab(remoteStops.get(el.dataset.rs)); sugBox.hidden = true; return; }   // v1.5.0: Fern-Station
+    if (el) selectStop(el.dataset.sn || el.dataset.fsn);
+  } else if (e.key === "Escape") {
+    sugBox.hidden = true;
+  }
+}
+
+// ---------- Flachmodus der Haltestellensuche (⏱): Abfahrten in Laufweite ----------
+// Alle Haltestellen, die in FLAT_WALK_MAX_MIN Minuten zu Fuß erreichbar sind,
+// in einer Abfrage (OSRM-Tabelle) entfernen, deren Abfahrten der nächsten
+// FLAT_DEP_MAX_MIN Minuten einsammeln und ALLE Treffer GEMEINSAM nach Fußweg
+// zur Station sortieren (innerhalb derselben Station nach Abfahrtszeit) – ganz
+// ohne Stationsüberschriften, die Station steht in jeder Zeile. Läuft derselbe
+// Bus (tripId) an mehreren erreichbaren Stationen, bleibt nur die Verbindung
+// mit dem kürzesten Fußweg stehen.
+const FLAT_WALK_MAX_MIN = 15;      // Laufweite in Gehminuten
+const FLAT_AIR_FACTOR = 1.3;      // Luftlinie × Faktor als Höchstwert für Kandidaten
+const FLAT_MAX_STOPS = 20;        // Kandidaten vor der Fußweg-Abfrage (nächste zuerst)
+const FLAT_REFRESH_MS = 45000;    // Abfahrten im Flachmodus so frisch halten
+const FLAT_DEP_MAX_MIN = 30;      // nur Abfahrten der nächsten 30 Minuten zeigen
+let listMode = "tree";            // "tree" = Hierarchie nach Haltestellen, "flat" = Laufweite
+let flatBusy = false, flatTs = 0;
+const listModeBtn = document.getElementById("listModeBtn");
+listModeBtn.addEventListener("click", () => {
+  listMode = listMode === "tree" ? "flat" : "tree";
+  listModeBtn.textContent = listMode === "tree" ? "☰" : "⏱";
+  listModeBtn.classList.toggle("active", listMode === "flat");
+  listModeBtn.title = listMode === "tree"
+    ? "Listenansicht wechseln: Hierarchisch (nach Haltestellen) oder Abfahrten in Laufweite (nächste 30 Minuten, gemeinsam nach Fußweg sortiert)"
+    : "Listenansicht wechseln: zurück zur Hierarchie nach Haltestellen";
+  searchIndex = -1;
+  updateSuggestions();
+});
+async function buildFlatList() {
+  if (flatBusy) return;
+  flatBusy = true;
+  flatTs = Date.now();
+  try {
+    const pos = listPos();
+    sugBox.innerHTML = "";
+    if (!pos) {
+      sugBox.innerHTML = '<div class="srow"><span class="sname dim">Keine Position aktiv – für Abfahrten in Laufweite GPS antippen oder eine Adresse/Startpunkt einloggen.</span></div>';
+      sugBox.hidden = false;
+      return;
+    }
+    // Kandidaten: Luftlinie × 1.3 als Fußweg-Obergrenze, die nächsten 20
+    const near = stops.map(s => ({ s: s, air: dist(pos, s) }))
+      .filter(c => c.air * FLAT_AIR_FACTOR <= FLAT_WALK_MAX_MIN * WALK_SPEED_KMH * 1000 / 60)
+      .sort((a, b) => a.air - b.air)
+      .slice(0, FLAT_MAX_STOPS);
+    // v1.4.18: Quellen-Filter gilt auch im ⏱-Laufweiten-Modus (der zeigt nur Busse und Bahnen)
+    const cands = near.filter(c => sugTypeAllowed(c.s));
+    if (!near.length) {
+      sugBox.innerHTML = '<div class="srow"><span class="sname dim">Keine Haltestellen in ' + FLAT_WALK_MAX_MIN + ' Minuten Laufweite.</span></div>';
+      sugBox.hidden = false;
+      return;
+    }
+    if (!cands.length) {
+      sugBox.innerHTML = '<div class="srow"><span class="sname dim">Die aktiven Filter schließen gerade alle Bus- und Bahn-Haltestellen aus; der ⏱-Modus zeigt nur Busse und Bahnen. Oben den 🚏-Filter auf Alle stellen.</span></div>';   // v1.6.66: DB/ÖPNV-Knöpfe entfielen in v1.6.65
+      sugBox.hidden = false;
+      return;
+    }
+    sugBox.innerHTML = '<div class="srow"><span class="sname dim">Laufweite wird berechnet …</span></div>';
+    sugBox.hidden = false;
+    // echte Fußwege in einer Tabellen-Abfrage (OSRM)
+    const footM = {};
+    try {
+      const url = FOOT_TABLE + "/" + pos.lon + "," + pos.lat + ";" +
+        cands.map(c => c.s.lon + "," + c.s.lat).join(";") +
+        "?sources=0&annotations=distance,duration";
+      const res = await apiFetch("osrm", url);
+      if (res.ok) {
+        const data = await res.json();
+        const ds = data.distances && data.distances[0];
+        if (ds) cands.forEach((c, i) => {
+          const m = ds[i + 1];
+          if (m != null && m >= 0) footM[c.s.shortName] = m;
+        });
+      }
+    } catch (e) {}
+    // erreichbar: Fußweg (OSRM, sonst Schätzung) in Laufweite
+    const reach = cands.map(c => ({
+        s: c.s,
+        footM: footM[c.s.shortName] != null ? footM[c.s.shortName] : c.air * FLAT_AIR_FACTOR
+      }))
+      .filter(c => c.footM / (WALK_SPEED_KMH * 1000 / 60) <= FLAT_WALK_MAX_MIN);
+    if (!reach.length) {
+      sugBox.innerHTML = '<div class="srow"><span class="sname dim">Keine Haltestellen in ' + FLAT_WALK_MAX_MIN + ' Minuten Laufweite.</span></div>';
+      return;
+    }
+    // Abfahrtstafeln aller erreichbaren Stationen (Cache je Station umgehen)
+    const rows = [];
+    await Promise.all(reach.map(async c => {
+      depCache.delete(c.s.shortName);
+      const [deps, platforms] = await Promise.all([getDepartures(c.s.shortName), loadPlatforms(c.s.shortName)]);
+      for (const d of (deps || [])) {
+        if (d.actualRelativeTime == null || d.actualRelativeTime > FLAT_DEP_MAX_MIN * 60) continue;   // nur nächste 30 Minuten
+        rows.push({
+          sn: c.s.shortName, name: c.s.name, footM: c.footM,
+          tripId: d.tripId, line: d.line, direction: d.direction,
+          rel: d.actualRelativeTime, plat: platforms && platforms[d.tripId],
+          status: d.status
+        });
+      }
+    }));
+    // Dedup: derselbe Bus (tripId) nur mit dem kürzesten Fußweg
+    const best = {};
+    for (const r of rows) {
+      const prev = best[r.tripId];
+      if (!prev || r.footM < prev.footM) best[r.tripId] = r;
+    }
+    const list = Object.values(best).sort((a, b) => a.footM - b.footM || a.rel - b.rel);   // gemeinsam nach Fußweg zur Station, dann Abfahrtszeit
+    const walkSecOf = m => m / (WALK_SPEED_KMH * 1000 / 3600);
+    let html = "";
+    const now0 = Date.now();
+    for (const r of list) {
+      const losMin = Math.round((r.rel - (now0 - flatTs) / 1000 - walkSecOf(r.footM)) / 60);
+      if (losMin < -2) continue;   // mehr als 2 Minuten abgefahren
+      const t = new Date(now0 + r.rel * 1000);
+      const clock = String(t.getHours()).padStart(2, "0") + ":" + String(t.getMinutes()).padStart(2, "0");
+      const walkMin = Math.ceil(r.footM / (WALK_SPEED_KMH * 1000 / 60));
+      html += '<div class="srow flatrow bl' + (losMin < 0 ? " missed" : (losMin <= 3 ? " soon" : "")) +
+        '" data-fsn="' + escapeHtml(r.sn) + '" data-ftrip="' +
+        escapeHtml(r.sn + "~" + r.tripId) + '" title="Station und Buslinie öffnen">' +
+        '<span class="dl blink">' + escapeHtml(r.line) + "</span>" +
+        (r.plat ? '<span class="plat">[' + escapeHtml(r.plat) + ']</span>' : "") +
+        '<span class="mqwrap"><span class="mqi">' + escapeHtml(r.direction) +
+          " (ab " + escapeHtml(r.name) + ")</span></span>" +
+        '<span class="fdst">' + escapeHtml(formatDist(r.footM)) + " · " + walkMin + " min</span>" +
+        '<span class="btime">' + clock + " · " +
+        ((r.status === "PREDICTED" || r.status === "STOPPING") && !isDB(r.sn) &&
+          (r.rel - (now0 - flatTs) / 1000) > 0 && (r.rel - (now0 - flatTs) / 1000) <= CD_MAX_S
+          ? "fährt in " + cdSpan(flatTs + r.rel * 1000) + " min"
+          : "los in " + losMin + " min") + "</span></div>";
+    }
+    sugBox.innerHTML = html || '<div class="srow"><span class="sname dim">Gerade keine Abfahrten in den nächsten ' + FLAT_DEP_MAX_MIN + ' Minuten.</span></div>';
+    sugBox.hidden = false;
+    marqueeify(sugBox);   // Lauftext: Fahrtrichtung + Abfahrtsstation gemeinsam lesbar
+    flatHasCd = html.indexOf("data-cd") >= 0;   // OKW: mit Countdown dichter nachladen
+  } finally {
+    flatBusy = false;
+  }
+}
+// Flachmodus: Abfahrten laufend frisch halten (nur solange die Liste offen ist)
+let flatHasCd = false;  // sichtbarer Sekunden-Countdown → verkürztes Intervall
+setInterval(() => {
+  if (listMode === "flat" && !sugBox.hidden && !flatBusy &&
+      Date.now() - flatTs >= (flatHasCd ? CD_REFRESH_MS : FLAT_REFRESH_MS) && listPos()) buildFlatList();
+}, 5000);
+search.addEventListener("keydown", handleSugNav);
+sugBox.addEventListener("keydown", handleSugNav);
+// Beim Tippen live filtern (kurz entprellen, damit schnelle Eingaben nur einen
+// Neuaufbau auslösen). Ohne diesen Handler blieb die Liste beim Tippen unverändert.
+let sugTimer = null;
+search.addEventListener("input", () => {
+  clearTimeout(sugTimer);
+  updateStopClear();   // ✕ nur zeigen, wenn Text im Feld steht
+  if (stopGpsPos) setStopGpsPos(null);   // Texteingabe löscht die gespeicherte Position dieses Felds
+  sugTimer = setTimeout(updateSuggestions, 120);
+});
+
+// Klick-Auswertung: Einzel-↻ > Buslinie (Detail) > Station (Panel)
+sugBox.addEventListener("click", e => {
+  if (e.target.closest(".ricon")) return;   // Route-Icon: nur Routing-Link oeffnen
+  const frow = e.target.closest("[data-fsn]");   // Flachmodus-Zeile
+  if (frow) {
+    if (frow.dataset.ftrip) {   // Station UND Buslinie öffnen (wie eine Buszeile im Baum-Modus)
+      const [fSn, fId] = frow.dataset.ftrip.split("~");
+      selectBus(fSn, fId);
+      selectTrip(fSn, fId);
+      sugBox.hidden = true;
+      return;
+    }
+    selectStop(frow.dataset.fsn);
+    return;
+  }
+  const star = e.target.closest("[data-star]");
+  if (star) { toggleFavSn(star.dataset.star); return; }
+  const bl = e.target.closest("[data-buslink]");
+  if (bl) {
+    const [lSn, lId] = bl.dataset.buslink.split("~");
+    selectBus(lSn, lId);        // Stationsansicht
+    selectTrip(lSn, lId);       // Fahrtverlauf (beide Blöcke aufgetaut)
+    sugBox.hidden = true;
+    return;
+  }
+  const trip = e.target.closest("[data-trip]");
+  if (trip) {
+    const [tSn, tId] = trip.dataset.trip.split("~");
+    selectBus(tSn, tId);
+    selectTrip(tSn, tId);
+    sugBox.hidden = true;   // Auswahl schließen
+    return;
+  }
+  const ref = e.target.closest("[data-ref]");
+  if (ref) {
+    if (refetchGateOk("ref:" + ref.dataset.ref)) refetchStop(ref.dataset.ref, true);
+    else setLocNote("↻ zuletzt vor wenigen Sekunden gedrückt – frühestens in 5 Sekunden wieder.");
+    return;
+  }
+  const bus = e.target.closest("[data-bus]");
+  if (bus) {
+    const [sn, tripId] = bus.dataset.bus.split("~");
+    selectBus(sn, tripId);
+    sugBox.hidden = true;   // Auswahl schließen
+    return;
+  }
+  const dk = e.target.closest("div[data-dk]");   // v1.4.14: Donkey-Leihstation: eigener MM-Reiter
+  if (dk) { openMMTabById(dk.dataset.dk); sugBox.hidden = true; return; }
+  const rsDiv = e.target.closest("div[data-rs]");   // v1.5.0: Fern-Station: eigener Stations-Reiter
+  if (rsDiv) { openRemoteTab(remoteStops.get(rsDiv.dataset.rs)); sugBox.hidden = true; return; }
+  const div = e.target.closest("div[data-sn]");
+  if (div) selectStop(div.dataset.sn);
+});
+
+document.addEventListener("click", e => {
+  if (!e.target.closest(".searchbox")) sugBox.hidden = true;
+});
+
+// ---------- Reiter: mehrere Haltestellen (+Abfahrten, +Fahrtverlauf) parallel ----------
+// Unterhalb der Suchfelder lässt sich jede angeschaute Haltestelle als eigener
+// Reiter offen halten. Reiter lassen sich verschieben (Drag) und schließen (✕);
+// beim Schließen mit gestelltem Wecker gibt es eine Warnung, der Wecker wird
+// dann mitgelöscht (und aus dem Wecker-Indikator entfernt).
+const tabsbar = document.getElementById("tabsbar");
+const tabs = [];        // { sn, bus, trip }  pro Reiter: Haltestelle, Auswahl, Fahrtverlauf
+let activeTab = -1;
+// v1.5.6: MM-Reiter-Basis (Micromobility) steht absichtlich GANZ OBEN bei den
+// Reiter-Grundlagen: Der Wiederhersteller aus kvg-view und jede Render-Runde
+// (renderTabs/renderPanels) greifen darauf zu, sobald der Boot startet.
+// Frueher standen diese Deklarationen erst viel spaeter im Skript, und jedes
+// Rendern in der Luecke davor lief in die Initialisierungs-Totzone und warf
+// "Cannot access 'mmTabActive' before initialization" (renderMMPanel). Seit
+// v1.5.6 ueberdauern die MM-Reiter zudem den Neustart: saveView sichert sie
+// MIT den uebernommenen Routen in kvg-view und der Boot baut sie wieder auf.
+const mmPanel = document.getElementById("mmPanel");
+let mmTabs = [], mmTabActive = false, mmActiveTab = -1;
+let mmPanelSeq = 0;
+
+// Fahrtverlauf unabhängig vom aktiven Reiter finden (für Wecker in Hintergrund-Reitern)
+function tripById(tripId) {
+  if (currentTrip && currentTrip.tripId === tripId) return currentTrip;
+  for (const t of tabs) if (t.trips)
+    for (const b of t.trips) if (b.trip && b.trip.tripId === tripId) return b.trip;
+  return null;
+}
+function tabAlarmCount(sn) {
+  let n = 0;
+  for (const [, a] of alarms) if (a.tabSn === sn) n++;
+  return n;
+}
+// Reiterleiste: Stations-Reiter (🚏) und beliebig viele parallele Route-Reiter
+// (🧭) in einer gemeinsamen Leiste; Reihenfolge frei (Drag & Drop bzw. ◀/▶ im
+// Umbenennen-Dialog), langes Drücken (oder Rechtsklick) benennt um. Lange
+// Namen kürzt die Ellipse, die Leiste bricht auf schmalen Ansichten auf
+// mehrere Zeilen um.
+function syncBarOrd() {   // Reihenfolge gegen die Livemengen syncen (ohne/plus Tokens)
+  const alive = u => {
+    if (u === "help") return helpTabOpen;
+    if (!u) return false;
+    if (u[0] === "u") for (const x of tabs) if (x.uid === u) return true;
+    for (const rt of routeTabs) if (rt.uid === u) return true;
+    for (const mt of mmTabs) if (mt.uid === u) return true;   // v1.4.14: MM-Reiter leben mit in der Leiste
+    return false;
+  };
+  const keep = barOrd.filter(alive);
+  for (const x of tabs) if (!keep.includes(x.uid)) keep.push(x.uid);
+  for (const rt of routeTabs) if (!keep.includes(rt.uid)) keep.push(rt.uid);
+  for (const mt of mmTabs) if (!keep.includes(mt.uid)) keep.push(mt.uid);   // v1.4.14: MM-Reiter
+  if (helpTabOpen && !keep.includes("help")) keep.push("help");
+  barOrd = keep;
+}
+function defTabName(kind, obj) {   // Standardname: Station bzw. "Start → Ziel"
+  if (kind === "s") {
+    const s = stops.find(x => x.shortName === obj.sn);
+    return obj.name || (s ? s.name : obj.sn);
+  }
+  const a = obj.sel || {};
+  return obj.name || ((a.start ? a.start.label : "?") + " → " + (a.dest ? a.dest.label : "?"));
+}
+function renderTabs() {
+  renderStopChip();
+  syncBarOrd();
+  let h = "";
+  for (const uid of barOrd) {
+    const si = tabs.findIndex(x => x.uid === uid);
+    if (si >= 0) {
+      const t = tabs[si];
+      const nAl = tabAlarmCount(t.sn);
+      const nm = defTabName("s", t);
+      h += '<div class="tab' + (si === activeTab ? " on" : "") + '" draggable="true" data-kind="s" data-uid="' + escapeHtml(uid) +
+        '" data-ti="' + si + '" title="🚏 ' + escapeHtml(nm) + ' – lange drücken (oder Rechtsklick): umbenennen und verschieben"><span class="tico">🚏</span>' +
+        '<span class="tabname">' + escapeHtml(nm) + "</span>" +
+        (nAl ? ' <span class="tabal" title="' + nAl + ' Wecker aktiv">🦉 ' + nAl + "</span>" : "") +
+        ' <button class="tabx" data-tx="' + si + '" title="Reiter schließen">✕</button></div>';
+      continue;
+    }
+    const ri = routeTabs.findIndex(x => x.uid === uid);
+    if (ri >= 0) {
+      const rt = routeTabs[ri];
+      const nm = defTabName("r", rt);
+      h += '<div class="tab k-r' + (ri === routeActiveTab && routeTabActive ? " on" : "") +
+        '" draggable="true" data-kind="r" data-uid="' + escapeHtml(uid) + '" data-tr="' + ri +
+        '" title="🧭 Route: ' + escapeHtml(nm) + ' – lange drücken (oder Rechtsklick): umbenennen und verschieben"><span class="tico">🧭</span>' +
+        '<span class="tabname">' + escapeHtml(nm) + '</span>' +
+        ' <button class="tabx" data-tx="r' + ri + '" title="Route-Reiter schließen">✕</button></div>';
+      continue;
+    }
+    const mi = mmTabs.findIndex(x => x.uid === uid);
+    if (mi >= 0) {   // v1.4.14: MM-Reiter (Micromobility): Abholstation oben, MM-Routen darunter
+      const mt = mmTabs[mi];
+      h += '<div class="tab k-m' + (mi === mmActiveTab && mmTabActive ? " on" : "") +
+        '" draggable="true" data-kind="m" data-uid="' + escapeHtml(uid) + '" data-mi="' + mi +
+        '" title="🚲 MM: ' + escapeHtml(mt.name) + ' · Abholstation mit allen Rädern dort und die übernommenen Leihrad-Routen"><span class="tico">🚲</span>' +
+        '<span class="tabname">' + escapeHtml(mt.name) + '</span>' +
+        (mt.routes && mt.routes.length ? ' <span class="tabal" title="übernommene MM-Routen in diesem Reiter">🚲 ' + mt.routes.length + "</span>" : "") +
+        ' <button class="tabx" data-tx="m' + mi + '" title="MM-Reiter schließen">✕</button></div>';
+      continue;
+    }
+    if (uid === "help" && helpTabOpen)
+      h += '<div class="tab' + (helpTabActive ? " on" : "") + '" data-kind="h" data-uid="help" data-ti="help"' +
+        ' title="Anleitung: Nutzung, Schwellen und Hintergründe">❓ Anleitung <button class="tabx" data-tx="help" title="Anleitung-Reiter schließen">✕</button></div>';
+  }
+  if (!h) { tabsbar.hidden = true; tabsbar.innerHTML = ""; saveView(); return; }
+  tabsbar.hidden = false;
+  tabsbar.innerHTML = h;
+  saveView();   // offene Reiter (inkl. Reihenfolge) überdauern einen Neustart
+}
+// Zustand des aktiven Reiters in sein Reiter-Objekt sichern (vor dem Wechseln)
+function saveActiveTab() {
+  saveActiveRouteTab();   // Globalzustand des offenen Route-Reiters mitsichern
+  const t = tabs[activeTab];
+  if (!t) return;
+  t.sn = currentStop ? currentStop.shortName : t.sn;
+  // Unter-Reiter der Fahrten: currentBus ist die Referenz auf t.trips[t.activeTrip],
+  // currentTrip hängt an currentBus.trip – beides bleibt dadurch im Reiter gesichert
+}
+function activateTab(i, refetch) {
+  // v1.6.77 (Timo-Wunsch 30.11.2026): Der Nutzer verlaesst die Suchfelder
+  // oben: Gewaehlte Station heisst, das Haltestellen-Suchfeld muss die Position
+  // nicht weiter regelmaessig nachfuehren (Knopf wird gelb, Position bleibt
+  // eingefroren), und Reiter-Follows anderer Stationen pausieren genauso.
+  if (typeof gpsFollow === "object") {
+    let dropped = false;
+    const snNew = tabs[i] && tabs[i].sn;
+    for (const k of Object.keys(gpsFollow)) {
+      if (k === "stops" || (k.indexOf("dephead:") === 0 && k !== "dephead:" + snNew)) { delete gpsFollow[k]; dropped = true; }
+    }
+    if (dropped) updateGpsBtns(true);
+  }
+  saveActiveTab();
+  activeTab = i;
+  routeTabActive = false;
+  helpTabActive = false;
+  mmTabActive = false;
+  const t = tabs[i];
+  const stop = t ? (stops.find(s => s.shortName === t.sn) ||
+    (isRS(t.sn) ? remoteStops.get(t.sn) : null)) : null;   // v1.5.0: Fern-Stationen leben im selben Reiter-System
+  currentStop = stop || null;
+  currentBus = null; currentTrip = null;
+  if (t && t.trips) {
+    const ab = t.trips[t.activeTrip];
+    if (ab) { currentBus = ab; currentTrip = ab.trip || null; }
+  }
+  stationPanelOpen = true;      // Einfrier-Zustand gehört zum vorherigen Reiter
+  stationPanelCache = "";
+  sugBox.hidden = true;   // v1.6.30 (Timo): Suchfeld gehoert dem Nutzer - Reiter-Wechsel schreibt nicht mehr hinein
+  renderTabs();
+  renderPanels();
+  if (stop && refetch !== false) refetchStop(t.sn, true);
+  renderAlarmInd();
+}
+function openTab(sn) {
+  const i = tabs.findIndex(t => t.sn === sn);
+  if (i >= 0) { activateTab(i); return; }
+  tabs.push({ sn: sn, trips: [], activeTrip: -1, uid: newTabUid() });
+  activateTab(tabs.length - 1);
+}
+function closeTab(i) {
+  const t = tabs[i];
+  if (!t) return;
+  // Wecker dieses Reiters: Warnung, dann mitlöschen (auch aus dem Indikator)
+  const tabAlarms = [...alarms].filter(([, a]) => a.tabSn === t.sn);
+  if (tabAlarms.length) {
+    const nam = (stops.find(s => s.shortName === t.sn) || remoteStops.get(t.sn) || {}).name || t.sn;   // v1.5.0: auch Fern-Stationen beim Namen
+    if (!confirm("Für den Reiter „" + nam + "“ ist" +
+        (tabAlarms.length > 1 ? " sind " + tabAlarms.length + " Wecker" : " ist ein Wecker") +
+        " gestellt. Beim Schließen wird " + (tabAlarms.length > 1 ? "werden sie" : "wird er") +
+        " gelöscht. Reiter trotzdem schließen?")) return;
+    for (const [k] of tabAlarms) { alarms.delete(k); stopRinging(k, true); firedAlarms.delete(k); }
+    saveAlarms();
+  }
+  tabs.splice(i, 1);
+  if (activeTab === i) {
+    activeTab = -1;
+    currentStop = null; currentBus = null; currentTrip = null;
+    if (tabs.length) activateTab(Math.min(i, tabs.length - 1), false);
+    else if (routeTabs.length) activateRouteTab(0);
+    else if (mmTabs.length) activateMMTab(0);
+  } else if (activeTab > i) activeTab--;
+  renderTabs();
+  renderPanels();
+  renderAlarmInd();
+}
+tabsbar.addEventListener("click", e => {
+  const x = e.target.closest(".tabx");
+  if (x) {
+    if (x.dataset.tx === "help") closeHelpTab();
+    else if (x.dataset.tx && x.dataset.tx[0] === "m") closeMMTab(Number(x.dataset.tx.slice(1)));   // v1.4.14: MM-Reiter
+    else if (x.dataset.tx && x.dataset.tx[0] === "r") closeRouteTab(Number(x.dataset.tx.slice(1)));
+    else closeTab(Number(x.dataset.tx));
+    return;
+  }
+  const tb = e.target.closest(".tab");
+  if (!tb) return;
+  if (tb.dataset.kind === "h") { if (!helpTabActive) activateHelpTab(); return; }
+  if (tb.dataset.kind === "r") {
+    const i = Number(tb.dataset.tr);
+    if (!(routeTabActive && i === routeActiveTab)) activateRouteTab(i);
+    return;
+  }
+  if (tb.dataset.kind === "m") {   // v1.4.14: MM-Reiter
+    const i = Number(tb.dataset.mi);
+    if (!(mmTabActive && i === mmActiveTab)) activateMMTab(i);
+    return;
+  }
+  if (Number(tb.dataset.ti) !== activeTab) activateTab(Number(tb.dataset.ti), false);
+});
+// Reiter verschieben: Drag & Drop innerhalb der Reiterleiste (Stationen und
+// Routen gemeinsam). langes Drücken (Mobil) bzw. Rechtsklick (Rechner) öffnet
+// stattdessen das Umbenennen-Fenster mit ◀/▶.
+let dragUid = null, lpTimer = null, lpStart = null;
+function cancelLongPress() { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } lpStart = null; }
+function barMoveUid(uid, dir) {   // ◀/▶ aus dem Umbenennen-Dialog
+  const i = barOrd.indexOf(uid);
+  if (i < 0) return;
+  const j = i + dir;
+  if (j < 0 || j >= barOrd.length) return;
+  barOrd.splice(j, 0, barOrd.splice(i, 1)[0]);
+  renderTabs();
+}
+tabsbar.addEventListener("dragstart", e => {
+  const tb = e.target.closest(".tab");
+  if (!tb) return;
+  cancelLongPress();
+  dragUid = tb.dataset.uid || null;
+  tb.classList.add("dragging");
+  try { e.dataTransfer.effectAllowed = "move"; } catch (err) {}
+});
+tabsbar.addEventListener("dragend", e => {
+  const tb = e.target.closest(".tab");
+  if (tb) tb.classList.remove("dragging");
+  dragUid = null;
+});
+tabsbar.addEventListener("dragover", e => e.preventDefault());
+tabsbar.addEventListener("drop", e => {
+  e.preventDefault();
+  const tb = e.target.closest(".tab");
+  const src = dragUid, dst = tb && tb.dataset.uid;
+  dragUid = null;
+  if (!src || !dst || src === dst) return;
+  const ord = barOrd.filter(u => u !== src);
+  let at = ord.indexOf(dst);
+  if (barOrd.indexOf(src) < barOrd.indexOf(dst)) at += 1;   // hinter das Ziel, wenn von vorne gezogen
+  ord.splice(at, 0, src);
+  barOrd = ord;
+  renderTabs();
+});
+// langes Drücken: Reiter umbenennen (und über ◀/▶ verschieben)
+function openTabRename(kind, idx) {
+  const obj = kind === "r" ? routeTabs[idx] : tabs[idx];
+  if (!obj || !obj.uid) return;
+  const oldWr = document.getElementById("tabRenameDlg");
+  if (oldWr) { oldWr.remove(); return; }
+  const def = defTabName(kind, obj);
+  const kindLbl = kind === "r" ? "🧭 Route-Reiter" : "🚏 Stations-Reiter";
+  const wrap = document.createElement("div");
+  wrap.className = "dlgwrap"; wrap.id = "tabRenameDlg";
+  wrap.innerHTML = '<div class="dlg">' +
+    '<div class="dtitle">Reiter umbenennen</div>' +
+    '<div class="dim" style="font-size:.78rem;margin:2px 0 6px">Eigener Name für diesen ' + kindLbl +
+    '. Leeres Feld: wieder der Standardname („' + escapeHtml(def) + '“).</div>' +
+    '<input class="rtq" id="tabRenameName" type="text" maxlength="40" autocomplete="off" value="' + escapeHtml(obj.name || "") +
+    '" placeholder="' + escapeHtml(def) + '">' +
+    '<div class="dbtns"><button class="achip" data-mv="-1" title="Reiter in der Leiste nach links">◀</button>' +
+    '<button class="achip" data-mv="1" title="Reiter in der Leiste nach rechts">▶</button>' +
+    '<span style="flex:1"></span>' +
+    '<button class="acancel">Abbrechen</button>' +
+    '<button class="aok" data-rnok="1">Umbenennen</button></div></div>';
+  const inp = wrap.querySelector("#tabRenameName");
+  wrap.addEventListener("keydown", e2 => { if (e2.key === "Enter") wrap.querySelector("[data-rnok]").click(); });
+  wrap.addEventListener("click", e2 => {
+    const mv = e2.target.closest("[data-mv]");
+    if (mv) { barMoveUid(obj.uid, Number(mv.dataset.mv)); return; }
+    if (e2.target === wrap) { wrap.remove(); return; }
+    if (e2.target.closest(".acancel")) { wrap.remove(); return; }
+    if (e2.target.closest("[data-rnok]")) {
+      obj.name = (inp.value || "").trim();
+      wrap.remove();
+      renderTabs();
+    }
+  });
+  document.body.appendChild(wrap);
+  try { inp.focus(); inp.select(); } catch (err) {}
+}
+function tabOfEvent(e) {   // {kind, idx} des angetippten Reiters oder null
+  const tb = e.target.closest(".tab");
+  if (!tb || tb.dataset.kind === "h") return null;
+  if (tb.dataset.kind === "r") return { kind: "r", idx: Number(tb.dataset.tr) };
+  return { kind: "s", idx: Number(tb.dataset.ti) };
+}
+tabsbar.addEventListener("pointerdown", e => {
+  const w = tabOfEvent(e);
+  if (!w) return;
+  lpStart = { x: e.clientX, y: e.clientY };
+  lpTimer = setTimeout(() => {
+    lpTimer = null;
+    if (!lpStart) return;
+    openTabRename(w.kind, w.idx);
+    lpStart = null;
+  }, 600);
+});
+tabsbar.addEventListener("pointermove", e => {
+  if (lpStart && (Math.abs(e.clientX - lpStart.x) > 12 || Math.abs(e.clientY - lpStart.y) > 12)) cancelLongPress();
+});
+["pointerup", "pointercancel", "pointerleave"].forEach(ev => tabsbar.addEventListener(ev, cancelLongPress));
+tabsbar.addEventListener("contextmenu", e => {   // Rechtsklick am Rechner: umbenennen
+  const w = tabOfEvent(e);
+  if (!w) return;
+  e.preventDefault();
+  openTabRename(w.kind, w.idx);
+});
+
+function selectStop(shortName) {
+  const stop = stops.find(s => s.shortName === shortName);
+  if (!stop) {   // v1.6.68: Fern-Favorit - Reiter über das Fern-Register öffnen (Station liegt nicht in der Kieler Liste)
+    if (isRS(shortName)) {
+      const rs = remoteStops.get(shortName);
+      if (rs) openRemoteTab(rs);
+      else setLocNote("Fern-Station noch nicht geladen: bitte einmal über die Suche öffnen.");
+    }
+    return;
+  }
+  sugBox.hidden = true;
+  search.value = stop.name;
+  updateStopClear();   // ✕ im Haltestellenfeld zeigen
+  openTab(shortName);   // neuen Reiter öffnen bzw. bestehenden aktivieren
+}
+
+function selectBus(sn, tripId) {
+  const i = tabs.findIndex(t => t.sn === sn);
+  if (i < 0) openTab(sn);                       // Reiter fehlt: öffnen
+  else if (i !== activeTab) activateTab(i, false);
+  const t = tabs[activeTab];
+  if (!t.trips) t.trips = [];
+  let bi = t.trips.findIndex(b => b.tripId === tripId);
+  if (bi < 0) {
+    // Unter-Reiter-Titel vorab: Abfahrtszeit an der geklickten Station; sobald der
+    // Fahrtverlauf geladen ist, steht dort die Abfahrtszeit an der ersten Station
+    const dep = findDepOf(sn, tripId);   // auch geplante/„früher“-Einträge: deren Zeit als Unter-Reiter-Titel
+    t.trips.push({ sn: sn, tripId: tripId, stationOpen: true, tripOpen: false,
+      time: (dep && (dep.actualTime || dep.plannedTime)) || "", trip: null });
+    bi = t.trips.length - 1;
+  }
+  t.activeTrip = bi;
+  currentBus = t.trips[bi];
+  currentTrip = currentBus.trip || null;
+  const stop = stops.find(s => s.shortName === sn);
+  if (stop) currentStop = stop;
+  renderTabs();
+  renderPanels();
+}
+
+// Unter-Reiter der Fahrten im Bus-Panel: umschalten bzw. schließen (✕).
+// Titel = Abfahrtszeit an der ersten Station der Fahrt (Soll, mit Echtzeit aktualisiert)
+function tripTitleTime(tr) {
+  const s0 = tr.stops && tr.stops[0];
+  if (!s0) return "";
+  if (s0.time) return s0.time;
+  const dl = tr.delay[s0.key || (s0.shortName + "|" + tr.tripId)];
+  return (dl && (dl.actualTime || dl.plannedTime)) || s0.plannedTime || "";
+}
+function tripTitleSync() {
+  if (currentBus && currentTrip && currentTrip.stops && currentTrip.stops.length) {
+    const tm = tripTitleTime(currentTrip);
+    if (tm) currentBus.time = tm;
+  }
+}
+function activateTripTab(bi) {
+  const t = tabs[activeTab];
+  if (!t || !t.trips) return;
+  const b = t.trips[bi];
+  if (!b || b === currentBus) return;
+  t.activeTrip = bi;
+  currentBus = b;
+  currentTrip = b.trip || null;
+  renderPanels();
+}
+function closeTripTab(bi) {
+  const t = tabs[activeTab];
+  if (!t || !t.trips || !t.trips[bi]) return;
+  const b = t.trips[bi];
+  // Wecker dieser Fahrt: Rückfrage wie beim Stationsreiter, dann mitlöschen
+  const tAlarms = [...alarms].filter(([k]) => k.indexOf(String(b.tripId) + "|") === 0);
+  if (tAlarms.length) {
+    if (!confirm("Für diese Fahrt " + (tAlarms.length > 1 ? "sind " + tAlarms.length + " Wecker" : "ist ein Wecker") +
+        " gestellt. Beim Schließen wird " + (tAlarms.length > 1 ? "werden sie" : "wird er") +
+        " gelöscht. Fahrt-Reiter trotzdem schließen?")) return;
+    for (const [k] of tAlarms) { alarms.delete(k); stopRinging(k, true); firedAlarms.delete(k); }
+    saveAlarms();
+    renderAlarmInd();
+  }
+  t.trips.splice(bi, 1);
+  if (t.activeTrip > bi) t.activeTrip--;
+  else if (t.activeTrip === bi) t.activeTrip = Math.min(bi, t.trips.length - 1);
+  const nb = t.trips[t.activeTrip];
+  if (nb) { currentBus = nb; currentTrip = nb.trip || null; }
+  else { currentBus = null; currentTrip = null; }
+  renderTabs();       // 🦉-Hinweis am Stationsreiter kann sich ändern
+  renderPanels();
+}
+
+// ---------- Panels: Stationsansicht + Einzelabfahrt ----------
+const stationPanel = document.getElementById("stationPanel");
+const busPanel = document.getElementById("busPanel");
+
+function renderPanels() {
+  // Sicherheitsnetz: Wirft ein Panel beim Rendern (z. B. überraschende Daten),
+  // dürfen die anderen Panels nicht mit leer bleiben – der Fehler wird sichtbar
+  // statt als schwarzes Loch („nur der Reiter oben, kein Inhalt“).
+  for (const fn of [renderStationPanel, renderBusPanel, renderRoutePanel, renderHelpPanel, renderMMPanel]) {
+    try { fn(); } catch (e) {
+      try { setLocNote("⚠️ Anzeige-Fehler (" + (fn.name || "Panel") + "): " +
+        String(e && e.message || e) + " – ↻/neu laden hilft meist."); } catch (e2) {}
+    }
+  }
+}
+
+let stationPanelOpen = true;   // Haltestellen-Übersicht: zugeklappt = eingefroren
+let stationPanelCache = "";
+// Abfahrten: abfahrtszeit-basiert – kein Erreichbarkeits-Filter mehr (v1.2.30).
+// GPS-Knopf daneben: Position nur für Abfahrten + Stationsübersicht (depGps).
+// Geerbte GPS-Position für Reiter ohne eigene (vormals globales „GPS nur für
+// Abfahrten + Stationsübersicht“; kvg-depgps, 12 h gültig, danach verworfen).
+let depGps = null;
+try {
+  depGps = JSON.parse(localStorage.getItem("kvg-depgps") || "null");
+  if (depGps && (!depGps.ts || Date.now() - depGps.ts > 12 * 3600e3)) depGps = null;
+} catch (e) { depGps = null; }
+// Fußweg-Ursprung: eigene Position des Reiters (kvg-tabgps), sonst die geerbte,
+// sonst der Startpunkt der Suchen. Ohne sn gilt der aktive Reiter.
+function walkOrigin(sn) {
+  if (gpsState === "on" && myPos) return myPos;   // Live-GPS gewinnt innerhalb der Reiter
+  if (sn == null && currentStop) sn = currentStop.shortName;
+  return (sn && tabGps[sn]) || depGps || getPos();
+}
+// GPS-Knopf der „Abfahrten:“-Kopfzeile (gilt für genau diesen Reiter)
+function tabGpsBtnHTML(sn) {
+  const own = (sn && tabGps[sn]) || depGps || null;   // GPS-Ursprung dieses Reiters (eigene oder geerbte Position)
+  const st = gpsLocalBtnState(own, "dephead:" + sn);   // v1.6.77: gruen = regelmaessiges Nachfuehren, gelb = pausiert/eingefroren
+  const accPos = own || getPos();   // tatsächlich genutzte Position (eigene oder globale)
+  const title = st === "off"
+    ? "GPS-Position für die Fußwege dieses Reiters übernehmen – der Knopf wird grün und führt die Position laufend nach"
+    : st === "busy"
+      ? "GPS-Suche läuft …"
+      : st === "stale"
+        ? "GPS-Übernahme pausiert (Position bleibt stehen) – Klick übernimmt frisch und führt laufend nach"
+        : "GPS-Übernahme läuft (±" + Math.round((accPos && accPos.acc) || 0) + " m): Die Position wird laufend für die Fußwege dieses Reiters nachgeführt – Klick pausiert (gelb)";
+  return '<button class="gpsbtn' + gpsBtnCls(st) + '" data-depgps="1" title="' + title + '">GPS</button>';
+}
+// v1.6.36: Stations-Panel-Inhalt setzen - tippt der Nutzer gerade in die Zeit-
+// Auswahl, wird das Neurendern fuer diese Runde ausgesetzt (Input behält Fokus).
+function stationPanelSetHTML(inner, withMarquee) {
+  const ae = document.activeElement;
+  if (ae && ae.classList && (ae.classList.contains("depat") || ae.classList.contains("depdt")) &&
+      stationPanel.contains(ae)) return;   // nicht rendern, Eingabe läuft
+  if (stationPanel.dataset.last !== inner) {
+    stationPanel.dataset.last = inner;
+    stationPanel.innerHTML = inner;
+    if (withMarquee) marqueeify(stationPanel);
+  }
+}
+// ---------- v1.6.36/37: Abfahrten ab gewähltem Datum/Uhrzeit (Auswahl im Kopf) ----------
+// Datum (YYYY-MM-DD, optional) + Uhrzeit (HH:MM, optional) -> absolute Zeit.
+// Ohne Datum: heute; liegt die Uhrzeit mehr als 6 h in der Vergangenheit,
+// gehört sie zum Folgetag (gleiche Regel wie der Folgefahrten-Anker).
+// Explizites Datum gewinnt immer (kein Rollover), fehlende Uhrzeit = aktuelle.
+function depAtAnchorMs(ds, hm) {
+  const md = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ds || ""));
+  const mt = /^(\d{1,2}):(\d{2})$/.exec(String(hm || ""));
+  if (!md && !mt) return null;
+  const d = new Date();
+  if (md) {
+    d.setFullYear(Number(md[1]), Number(md[2]) - 1, Number(md[3]));
+    d.setHours(mt ? Number(mt[1]) : d.getHours(), mt ? Number(mt[2]) : d.getMinutes(), 0, 0);
+  } else {
+    d.setHours(Number(mt[1]), Number(mt[2]), 0, 0);
+    if (d.getTime() < Date.now() - 6 * 3600000) d.setDate(d.getDate() + 1);
+  }
+  return d.getTime();
+}
+// Anzeige-Label des Ankers: "17:30 Uhr" / "27.11.26" / "27.11.26 17:30 Uhr"
+function depAtLabel(v) {
+  let s = "";
+  const md = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v.atD || ""));
+  if (md) s += md[3] + "." + md[2] + "." + md[1].slice(2) + " ";
+  if (v.atHm) s += v.atHm + " Uhr";
+  return s.trim();
+}
+// Fahrplan-Liste ab dem Anker laden (nah.sh-Board ab Ankerzeit, je Stationstyp
+// die passende Lid + Produktmaske, max. 40 Einträge, 10-min-Frische)
+// v1.6.40: Fahrplan-Katalog der verankerten Abfrage wahlbar (Chips wie im
+// Eichhoernchen-Dialog: Alle/nah.sh/delfirouting, v.atCat je Reiter). Fern-
+// Stationen laufen jetzt wirklich mit (v.stop statt stops.find, das RS-Stationen
+// nie fand und still zurueckkehrte - Timo-Befund 26.11.2026, Screenshot
+// Hamburg Hbf: "Keine Abfahrten ab 27.11.26 07:30 Uhr gefunden"). Der
+// delfirouting-Fallback greift ausserdem jetzt SOFORT, wenn die nah.sh-Liste
+// nach dem Anker-Filter leer bleibt (auch wenn nah.sh nur Jetzt-Abfahrten
+// lieferte und den Anker ignorierte), nicht erst bei komplett leerer Antwort.
+async function fetchAtDeps(sn) {
+  const v = viewOf(sn);          // v1.6.40: Fern-Stationen via v.stop (remoteStops/DB inklusive)
+  if (!v || !v.stop || (!v.atHm && !v.atD)) return;
+  const stop = v.stop;
+  const T = depAtAnchorMs(v.atD, v.atHm);
+  if (T == null) return;
+  v.atMs = T;
+  v.atLoading = true;
+  renderPanels();
+  try {
+    const cat = v.atCat || "auto";   // v1.6.40: auto | nahsh | delfi
+    const wantNahsh = cat !== "delfi", wantDelfi = cat !== "nahsh";
+    let lid = null, mask = "32", nahshErr = null, raw = null;
+    if (isDB(sn)) { lid = (dbStopOf(sn) || {}).lid || null; mask = "31"; }
+    else if (isRS(sn)) { lid = ((remoteStops.get(sn) || {}).lid) || null; mask = "511"; }
+    else lid = await nahshLocFor(stop);
+    if (wantNahsh && lid) {
+      try { raw = await nahshBoardEntries(lid, new Date(T - 60000), mask); }
+      catch (e) { raw = null; nahshErr = e; }
+    }
+    let list = [];
+    if (raw && raw.length) {   // nah.sh hat geliefert (wie immer, mit Echtzeit)
+      list = raw.filter(e => e.absMs >= T - 60000)
+        .sort((a, b) => a.absMs - b.absMs).slice(0, 40).map(e => {
+          const now = Date.now();
+          return {
+            tripId: e.tripId, line: e.line, direction: e.direction,
+            plannedTime: e.plannedTime, actualTime: e.actualTime,
+            status: e.hasRT ? "PREDICTED" : "PLANNED",
+            actualRelativeTime: (e.absMs - now) / 1000,
+            absMs: e.absMs, plat: e.plat || null, alerts: []
+          };
+        });
+    }
+    let dfrErr = null, dfrTried = false;
+    if (!list.length && wantDelfi && stop.lat != null && stop.lon != null) {   // v1.6.38+40: delfirouting-Failsafe
+      dfrTried = true;
+      const dayD = new Date(T); dayD.setHours(0, 0, 0, 0);
+      const dayMs = dayD.getTime();
+      const tD = new Date(Math.max(T - 60000, dayMs)), p2 = x => String(x).padStart(2, "0");
+      const tHM = p2(tD.getHours()) + ":" + p2(tD.getMinutes());
+      const dur = Math.max(15, Math.ceil((T + 150 * 60000 - tD.getTime()) / 60000));
+      let deps = null;
+      try { deps = await packDfrEntries(stop, dayMs, tHM, dur); }
+      catch (e) { deps = null; dfrErr = e; }
+      if (deps) {
+        const dlist = deps.filter(e => e.depMin != null && e.depMin < 1440 &&
+            dayMs + e.depMin * 60000 >= T - 60000)
+          .sort((a, b) => a.depMin - b.depMin).slice(0, 40).map(e => {
+            const now = Date.now(), ms = dayMs + e.depMin * 60000;
+            return {
+              tripId: "dfr:" + e.trip + ":" + e.seq, line: e.line, direction: e.dir,
+              plannedTime: e.t, actualTime: e.depRT || e.t,
+              status: e.dly != null ? "PREDICTED" : "PLANNED",
+              actualRelativeTime: (ms - now) / 1000,
+              absMs: ms, plat: null, alerts: [], dfr: true
+            };
+          });
+        if (dlist.length) list = dlist;
+      }
+    }
+    if (list.length) {
+      v.atDeps = list;
+      const srcs = [];
+      if (!(list[0] && list[0].dfr)) srcs.push("nah.sh");
+      else srcs.push("delfirouting");
+      v.atSrc = srcs.join(" + ");
+      v.atErr = null;
+    } else {   // gewaehlte Kataloge leer oder gescheitert
+      v.atDeps = [];
+      const tried = [];
+      if (wantNahsh && lid) tried.push("nah.sh");
+      if (dfrTried) tried.push("delfirouting");
+      v.atSrc = tried.join(" + ") || (cat === "nahsh" ? "nah.sh" : cat === "delfi" ? "delfirouting" : "kein Katalog");
+      // Ursache nur als Fehler melden, wenn KEIN Katalog belastbar antworten konnte
+      const nahshFailed = wantNahsh && raw == null;
+      const dfrFailed = dfrTried && dfrErr != null;
+      const noDfrPossible = wantDelfi && !dfrTried;   // ohne Koordinaten (should not happen)
+      v.atErr = null;
+      if (nahshFailed && (dfrFailed || !dfrTried))
+        v.atErr = lid ? (nahshErr && nahshErr.message ? "Abfrage fehlgeschlagen (" + nahshErr.message + ")." : "Abfrage fehlgeschlagen (Netzwerk?).") : "Haltestelle im nah.sh-Fahrplan unbekannt.";
+      else if (noDfrPossible && !(raw && raw.length))
+        v.atErr = "Kein Fahrplan-Katalog fuer diese Abfrage erreichbar.";
+    }
+  } catch (e) { v.atDeps = null; v.atErr = "Abfrage fehlgeschlagen (Netzwerk?)."; }
+  v.atTs = Date.now();
+  v.atLoading = false;
+  renderPanels();
+}
+// Auswahl setzen (beides leer = jetzt): Liste neu laden und anzeigen
+function setDepAt(sn, hm, ds) {
+  const v = viewOf(sn);
+  if (!v) return;
+  v.atHm = hm || "";
+  v.atD = ds || "";
+  v.atDeps = null; v.atTs = 0; v.atErr = null;
+  if (v.atHm || v.atD) fetchAtDeps(sn);
+  else { setLocNote("Abfahrten wieder ab jetzt."); renderPanels(); }
+  renderViews();
+}
+function renderStationPanel() {
+  if (!currentStop) { stationPanel.hidden = true; stationPanel.innerHTML = ""; return; }
+  const v = stopViews.get(currentStop.shortName);
+  // Kopfzeile des Bereichs; nur der aufgeklappte Bereich wird aktualisiert,
+  // der zugeklappte zeigt den eingefrorenen Stand. Die frühere separate
+  // Stationsansicht (Name, Entfernung, Route-Icon, Stern, ↻) ist weg – der
+  // Stationsname steht nur noch hier, dahinter Favoritenstern
+  // und GPS, Aktualisieren (↻) ganz rechts.
+  const rsMeta = isRS(currentStop.shortName) ? (remoteStops.get(currentStop.shortName) || currentStop) : null;   // v1.5.0: Fern-Station
+  const sn0 = escapeHtml(currentStop.shortName);
+  const head = '<div class="sechead" data-ssec="1"><span class="sarr">' +
+    (stationPanelOpen ? "▾" : "▸") + "</span>Abfahrten: " +
+    escapeHtml(currentStop.name) +
+
+    (rsMeta   // v1.5.0: Kurzzeichen des Live-Dienstes bei Fern-Stationen
+      ? '<span class="regsvc d' + (rsMeta.svc || "nahsh") + '" title="Live-Dienst dieser Fern-Station: ' +
+        escapeHtml(RS_SVC_LABEL[rsMeta.svc] || "nah.sh") + ' (regionale Quelle zuerst, sonst nah.sh-Fallback)">' +
+        escapeHtml(RS_SVC_LABEL[rsMeta.svc] || "nah.sh") + "</span>"
+      : "") +
+    // v1.6.68 (Timo-Wunsch 27.11.2026 spaet): Der Favoritenstern steht bei ALLEN
+    // Stationen in der Kopfzeile, auch bei Fern-Stationen (bis v1.6.67 nahm dort
+    // der Live-Dienst-Chip seinen Platz ein), direkt neben dem 🐿️-Knopf.
+    starHTML(currentStop.shortName) +
+    // v1.6.48 + v1.6.67 (Timo-Wunsch 27.11.2026): EIN 🐿️-Knopf je Station in
+    // der Kopfzeile (wie die Alarmglocke im Linienkopf) - der Dialog bietet
+    // die Auswahl der hier gelisteten Verbindungen mit ihrer Abfahrtszeit;
+    // der Datum-/Uhrzeit-Anker des Reiters wandert mit in den Dialog.
+    '<button class="pkgchip" data-pkgstation="' + sn0 +
+      '" title="Eichhörnchen-Alarm für eine der hier gelisteten Verbindungen: im Dialog Verbindung antippen, ihre Abfahrtszeit wird übernommen">🐿️</button>' +
+    tabGpsBtnHTML(currentStop.shortName) +
+    (stationPanelOpen ? "" : ' <span class="sfrozen" title="Eingefroren: dieser Block aktualisiert sich nicht mehr">❄</span>') +
+    "</div>" +
+    // v1.6.37: EIGENE Zeile unter dem Kopf. v1.6.65 (Timo-Wunsch 27.11.2026
+    // abends): Standard ist der AKTIVE „Jetzt“-Knopf - die Felder für Datum
+    // und Uhrzeit sind AUSGEBLENDET, die Abfahrten laufen ab jetzt. Antippen
+    // wählt „Jetzt“ AB: Die Felder erscheinen, auf heute und die laufende
+    // Uhrzeit voreingestellt. Erneutes Antippen blendet die Felder wieder
+    // aus und gilt das aktualisierte jetzt. Dahinter folgt immer der ↻-Knopf.
+    '<div class="atline">' +
+    ((v && (v.atHm || v.atD))
+      ? '<input type="date" class="depdt" data-ad="' + sn0 +
+          '" value="' + escapeHtml(v.atD || "") +
+          '" title="Abfahrten ab diesem Datum">' +
+        '<input type="time" class="depat" data-at="' + sn0 +
+          '" value="' + escapeHtml(v.atHm || "") +
+          '" title="Abfahrten ab dieser Uhrzeit">'
+      : "") +
+    '<button class="atnow' + ((v && (v.atHm || v.atD)) ? "" : " on") + '" data-atnow="' + sn0 +
+      '" title="' + ((v && (v.atHm || v.atD))
+        ? "Zurück auf jetzt: Datum und Uhrzeit werden ausgeblendet, die Abfahrten gelten ab der laufenden Zeit"
+        : "Abfahrten ab jetzt (Standard). Antippen wählt Datum und Uhrzeit frei: Die Felder erscheinen auf heute und die laufende Uhrzeit voreingestellt") +
+      '">Jetzt</button>' +
+    '<button class="rowref" data-ref="' + sn0 +
+      '" title="Diese Haltestelle neu abfragen">↻</button>' +
+    // v1.6.40: Fahrplan-Katalog der verankerten Abfrage, dieselben Chips wie im
+    // Eichhoernchen-Dialog (Timo-Wunsch 26.11.2026 abends). Wahl je Reiter (v.atCat).
+    '<span class="atcats">' + PACK_SRCS.map(c =>
+      '<button class="achip atcat' + (((v && v.atCat) || "auto") === c.id ? " on" : "") +
+      '" data-atcat="' + sn0 + '" data-atcatv="' + c.id + '" title="Fahrplan-Katalog dieser Abfrage: ' +
+      escapeHtml(c.title) + '">' + c.label + "</button>").join("") + "</span>" +
+    // v1.6.60: Verkehrsmittel-Filter (Alle/Züge/Busse/Fernbusse), Antippen wechselt
+    '<button class="achip depmode" data-depmode="1">🚏 Alle</button>' +
+    "</div>";
+  if (!stationPanelOpen) {
+    const inner = head + stationPanelCache;
+    stationPanelSetHTML(inner, false);
+    stationPanel.hidden = false;
+    return;
+  }
+  let body = "";
+  if (v && (v.atHm || v.atD)) {   // v1.6.36/37: Anker gesetzt - Liste ab gewähltem Datum/Uhrzeit
+    if (!v.atDeps && !v.atLoading && (!v.atTs || Date.now() - v.atTs > 600000))
+      fetchAtDeps(currentStop.shortName);   // 10-min-Frische wie die Plan-Fahrten
+    const atLbl = escapeHtml(depAtLabel(v));
+    if (v.atLoading)
+      body += '<small class="rowinfo dim">Abfahrten ab ' + atLbl + ' werden geladen …</small>';
+    else if (v.atErr)
+      body += '<small class="rowinfo">⚠️ ' + escapeHtml(v.atErr) + ' ↻ oben oder „Jetzt“ und erneut wählen versucht es noch einmal.</small>';
+    else if (!(v.atDeps || []).length)
+      body += '<small class="rowinfo dim">Keine Abfahrten ab ' + atLbl + ' gefunden (Fahrplan ' + escapeHtml(v.atSrc || "nah.sh") + ").</small>";
+    else {
+      body += '<small class="rowinfo dim">Abfahrten ab ' + atLbl + ' (Fahrplan, inklusive Echtzeit wo vorhanden):</small>';
+      const tv = { stop: v.stop, meters: v.meters, fetchTs: Date.now(),
+        deps: v.atDeps, platforms: v.platforms };
+      body += busLinesHTML(tv, null, true).map(l => l.html).join("");
+    }
+  } else if (v && v.fetched) {
+    if (v.error)   // letzte Aktualisierung fehlgeschlagen: Altdaten + Hinweis statt Stillstand
+      body += '<small class="rowinfo dim">⚠️ Aktualisierung fehlgeschlagen – zeige den letzten Stand. ↻ oben versucht es erneut.</small>';
+    // Live-Abfrage leer (z. B. mitten in der Nacht): planmäßige Verbindungen
+    // automatisch nachladen (NAH.SH-Fahrplan, gleiche 10-min-TTL wie „später“)
+    // und eine entsprechende Anzahl sofort freischalten (erste Seite = 6 Einträge,
+    // weitere über „später“). Züge haben von Hause aus ~10 h Live-Fenster.
+    if (!(v.deps && v.deps.length) && !v.error && !isDB(v.stop.shortName) && !isRS(v.stop.shortName)) {   // v1.5.0: geplante KVG-Fahrten nur für Kiel
+      if ((!v.plannedTried || Date.now() - (v.plannedTs || 0) > 600000) && !v.plannedLoading) {
+        v.plannedLoading = true;
+        fetchPlannedDeps(v.stop.shortName).catch(() => {}).finally(() => {
+          v.plannedLoading = false;
+          renderPanels();   // geladene Plan-Verbindungen sofort anzeigen
+        });
+      }
+      if ((v.planned || []).length) {   // Plan vorhanden: erste Seite sofort zeigen
+        v.moreOpen = true;
+        v.fwdShown = Math.max(v.fwdShown || 0, 6);
+      }
+    }
+    const lines = busLinesHTML(v, (isDB(v.stop.shortName) || isRS(v.stop.shortName)) ? 21600 : null, true);   // v1.5.0: Fern-Stationen wie DB 6 h
+    const depNone = depFilter !== "all" && (v.deps || []).length > 0 && !v.deps.some(depFilterOk);   // v1.6.60: Filter blendet alles aus
+    if (depNone)
+      body += '<small class="rowinfo dim">Keine ' + DEP_MODE_LABEL[depFilter].toLowerCase() +
+        ' in den geladenen Abfahrten – der Verkehrsmittel-Filter blendet gerade alles aus (🚏 oben rechts zurückschalten).</small>';
+    if (!lines.length && !depNone && v.deps.length && Date.now() - v.fetchTs > 30000 && depsReallyGone(v)) {
+      // alle Abfahrten wirklich abgefahren (länger als 3 Minuten weg): automatisch neu abfragen.
+      // Vorher IMMER Kopf + Hinweis rendern: die Abfrage dauert einen Moment (und kann
+      // bei hängender/schlechter Verbindung länger stocken) – der Reiter darf nie leer
+      // bleiben, nur weil die alten Daten weg sind („nur der Reiter, kein Inhalt“).
+      body += '<small class="rowinfo dim">Alle angezeigten Abfahrten sind abgefahren – werde neu geladen …</small>';
+      stationPanelCache = body;
+      const innerStale = head + body;
+      stationPanelSetHTML(innerStale, true);
+      stationPanel.hidden = false;
+      refetchStop(currentStop.shortName, false);
+      return;
+    }
+    if (!lines.length && !depNone && v.deps.length) {
+      body += '<small class="rowinfo dim">Alle Abfahrten sind gerade abgefahren – neue Verbindungen werden geladen …</small>';
+    }
+    if (!lines.length && !v.deps.length && !v.error) {
+      body += '<small class="rowinfo dim">' + (v.plannedLoading
+        ? "Keine Live-Abfahrten (z. B. nachts) – planmäßige Verbindungen werden geladen …"
+        : "Keine Live-Abfahrten in den nächsten Minuten.") + "</small>";
+    }
+    body += earlierHTML(v) + lines.map(l => l.html).join("") + laterHTML(v);
+  } else if (v && v.error) {
+    // Abfrage fehlgeschlagen: klarer Fehler-Hinweis statt ewigem „lädt …“
+    // (leerer Reiter). Automatische Neuversuche laufen über den Anzeige-Takt,
+    // der 40-s-Cooldown in refetchStop begrenzt die Abfragefrequenz.
+    body += '<small class="rowinfo">⚠️ Abfahrten konnten nicht geladen werden (Netzwerk?). ↻ oben versucht es sofort erneut – sonst wird automatisch neu versucht.</small>';
+    if (!v.reloading) refetchStop(currentStop.shortName, false);
+  } else {
+    body += '<small class="rowinfo dim">Daten werden geladen …</small>';
+    if (v && !v.reloading && !v.fetchTs) refetchStop(currentStop.shortName, true);   // Sicherheitsnetz: nie ohne laufende Abfrage hängen bleiben
+  }
+  stationPanelCache = body;   // Körper fürs Einfrieren (Abfahrtszeilen ohne Kopf)
+  const inner = head + body;
+  stationPanelSetHTML(inner, true);
+  stationPanel.hidden = false;
+  // Kein Fußweg-Routing, solange der Fahrtverlauf offen ist: Luftlinie reicht
+  // (spart Abfragen); im reinen Stations-Panel bleibt das exakte Routing aktiv.
+  if (v && v.meters == null && walkOrigin(currentStop.shortName) && !(currentBus && currentBus.tripOpen)) {
+    walkMeters(currentStop).then(m => { if (m != null) { v.meters = m; renderStationPanel(); } });
+  }
+}
+
+// Kopf eines umschaltbaren Blocks (Stationsansicht / Fahrtverlauf)
+function secHead(sec, isOpen, label) {
+  return '<div class="sechead" data-sec="' + sec + '"><span class="sarr">' +
+    (isOpen ? "▾" : "▸") + "</span>" + label +
+    (isOpen ? "" : ' <span class="sfrozen" title="Eingefroren: dieser Block aktualisiert sich nicht mehr">❄</span>') + "</div>";
+}
+function renderBusPanel() {
+  if (!currentBus) { busPanel.hidden = true; busPanel.innerHTML = ""; return; }
+  const stop = stops.find(s => s.shortName === currentBus.sn);
+  const v = stopViews.get(currentBus.sn);
+  const pos = walkOrigin(currentBus.sn);
+  let meta;
+  if (v && v.meters) {
+    const pre = isEst(currentBus.sn) ? "~" : "";
+    meta = pre + formatDist(v.meters) + " · " + pre +
+      Math.ceil(v.meters / (WALK_SPEED_KMH * 1000 / 60)) + " min";
+  } else if (pos && stop) {
+    const air = dist(pos, stop) * 1.3;
+    meta = "~" + formatDist(air) + " · ~" + Math.ceil(air / (WALK_SPEED_KMH * 1000 / 60)) + " min (Luftlinie)";
+  } else {
+    meta = "";
+  }
+  // Zustands-Wecker dieser Fahrt (für die Glocke im Linienkopf): gesetzt/ausgelöst?
+  let bArm = false, bFire = false;
+  const tPfx = String(currentBus.tripId) + "|";
+  for (const k of alarms.keys()) if (k.indexOf(tPfx) === 0) { bArm = true; break; }
+  if (!bArm) for (const k of ringing.keys()) if (k.indexOf(tPfx) === 0) { bFire = true; break; }
+  if (!bFire) for (const k of firedAlarms) if (typeof k === "string" && k.indexOf(tPfx) === 0) { bFire = true; break; }
+  const bellCls = bFire ? "abell fired" : bArm ? "abell on" : "abell";
+  // Unter-Reiter: jede geöffnete Fahrt dieser Station als eigener kleiner Reiter,
+  // Titel = Abfahrtszeit an der ersten Station (mit Echtzeit aktualisiert)
+  let inner = "";
+  const subTab = tabs[activeTab];
+  if (subTab && subTab.trips && subTab.trips.length) {
+    inner += '<div class="subtabbar">' + subTab.trips.map((b, bi) =>
+      '<div class="subtab' + (b === currentBus ? " on" : "") + '" data-bt="' + bi +
+      '" title="Fahrtverlauf dieser Verbindung"><span class="stt">' + escapeHtml(b.time || "…") + "</span>" +
+      '<button class="tabx" data-btx="' + bi + '" title="Fahrt-Reiter schließen">✕</button></div>').join("") + "</div>";
+  }
+  inner +=
+    '<div class="phead"><span class="pname">' + escapeHtml(stop ? stop.name : currentBus.sn) + "</span>" +
+    '<span class="pmeta">' + meta + "</span>" + starHTML(currentBus.sn) +
+    '<button class="rowref" data-ref="' + escapeHtml(currentBus.sn) +
+      '" title="Diese Haltestelle neu abfragen">↻</button>' +
+    '<button class="' + bellCls + '" data-linalarm="' + escapeHtml(String(currentBus.tripId)) +
+      '" title="' + (bFire ? "Wecker ausgelöst – Dialog öffnen" :
+        bArm ? "Wecker gestellt – antippen zum Ändern/Löschen" :
+        "Wecker für eine Station dieser Linie stellen (lädt nötigenfalls den Fahrtverlauf)") + '">' +
+      (bArm || bFire ? "🦉" : "🔔") + "</button></div>";
+  // Jeder Block ist unabhängig auf-/zuklappbar; ein zugeklappter Block wird
+  // nicht neu generiert (eingefrorener Stand, spart Daten und Aktualisierungen)
+  const stOpen = !!currentBus.stationOpen;
+  const trOpen = !!currentBus.tripOpen;
+  let stationHTML;
+  if (stOpen) {
+    stationHTML = stationSectionHTML();
+    currentBus.cachedStation = stationHTML;
+  } else {
+    stationHTML = currentBus.cachedStation || "";
+  }
+  let tripHTML;
+  if (trOpen) {
+    tripHTML = tripSectionHTML();
+    if (currentTrip && currentTrip.tripId === currentBus.tripId)
+      currentBus.cachedTrip = { id: currentBus.tripId, html: tripHTML };
+  } else {
+    tripHTML = (currentBus.cachedTrip && currentBus.cachedTrip.id === currentBus.tripId)
+      ? currentBus.cachedTrip.html : "";
+  }
+  inner += secHead("station", stOpen, "Stationsansicht") + stationHTML;
+  inner += secHead("trip", trOpen, "Fahrtverlauf") + tripHTML;
+  if (busPanel.dataset.last !== inner) {
+    busPanel.dataset.last = inner;
+    busPanel.innerHTML = inner;
+    marqueeify(busPanel);
+  }
+  busPanel.hidden = false;
+}
+
+// Detailblock der angeklickten Abfahrt (in der Stationsansicht)
+function stationSectionHTML() {
+  if (!currentBus) return "";
+  const v = stopViews.get(currentBus.sn);
+  if (v && v.fetched) {
+    const ageSec = (Date.now() - v.fetchTs) / 1000;
+    const dep = v.deps.find(d => d.tripId === currentBus.tripId);
+    if (dep) {
+      // kein Weg-Routing mehr im Fahrtverlauf: Luftlinie × 1,3 genügt als Schätzung
+      const stopObj = stops.find(x => x.shortName === currentBus.sn);
+      const posNow = walkOrigin(currentBus.sn);
+      const metersNow = v.meters || (stopObj && posNow ? dist(posNow, stopObj) * 1.3 : 0);
+      const estAir = !v.meters && metersNow;
+      const walkSec = metersNow ? metersNow / (WALK_SPEED_KMH * 1000 / 3600) : 0;
+      const rel = dep.actualRelativeTime - ageSec;
+      const losMin = Math.round((rel - walkSec) / 60);
+      const plat = v.platforms && v.platforms[dep.tripId];
+      const live = dep.status === "PREDICTED" || dep.status === "STOPPING";
+      const [ph, pm] = (dep.plannedTime || "").split(":").map(Number);
+      const [ah, am] = (dep.actualTime || dep.plannedTime || "").split(":").map(Number);
+      const delayMin = (isFinite(ph) && isFinite(pm) && isFinite(ah) && isFinite(am))
+        ? (ah * 60 + am) - (ph * 60 + pm) : 0;
+      const now = new Date();
+      const depClock = (() => {
+        const t = new Date(now.getTime() + rel * 1000);
+        return String(t.getHours()).padStart(2, "0") + ":" + String(t.getMinutes()).padStart(2, "0");
+      })();
+      return '<div class="busdetail"><span class="dl">' + escapeHtml(dep.line) +
+        '</span> <span class="big">→ ' + escapeHtml(dep.direction) + "</span><br>" +
+        (plat ? "Bussteig <b>[" + escapeHtml(plat) + "]</b> · " : "") +
+        "Abfahrt <b>" + depClock + " Uhr</b> (" + (live ? "Echtzeit" : "Fahrplan") +
+        (delayMin > 0 ? ", +" + delayMin + " min" : delayMin < 0 ? ", " + delayMin + " min" : ", pünktlich") + ")" +
+        (live && !dep.planned && !isDB(currentBus.sn) && rel > 0 && rel <= CD_MAX_S
+          ? ' · fährt in ' + cdSpan(v.fetchTs + dep.actualRelativeTime * 1000) + " min"
+          : "") + "<br>" +
+        (metersNow
+          ? "Fußweg <b>" + (estAir ? "~" : "") +
+            Math.ceil(metersNow / (WALK_SPEED_KMH * 1000 / 60)) + " min</b>" +
+            (estAir ? " (Luftlinie)" : "") + " · "
+          : "") +
+        (rel < 0
+          ? '<span style="color:#64748b">abgefahren</span></div>'
+          : losMin >= 0
+            ? '<span style="color:' + (rel > 180 ? "#4ade80" : "#fbbf24") + '">' +
+              "los in " + losMin + " min</span></div>"
+            : '<span style="color:#fbbf24">ab in ' + Math.round(rel / 60) + " min</span></div>");
+    } else {
+      return '<small class="rowinfo dim">Abfahrt nicht mehr in den Daten – ↻ für neue Abfrage.</small>';
+    }
+  } else {
+    return '<small class="rowinfo dim">Daten werden geladen …</small>';
+  }
+}
+
+// ---------- Fahrtverlauf (Lupe) ----------
+let currentTrip = null;   // { tripId, sn, stops:[{shortName,name,time,status,seq}], route, direction, delay:{}, progressIdx, loading }
+const tripDelayCache = new Map();   // "sn|tripId" -> { plannedTime, actualTime, delayMin, ts }
+
+// Echtzeitabfrage einer Linie (Fahrtverlauf) ohne kompletten Neuaufbau:
+// tripPassages neu laden, Ist-Zeiten und Verspätungen in den bestehenden
+// Fahrtverlauf einschmelzen (Soll-Zeiten bleiben stehen).
+async function refetchTripRealtime(sn, tripId) {
+  const t = tripById(tripId);
+  if (!t || !t.tripId || t.tripId !== tripId) return;
+  if (isDB(sn) || isRS(sn)) {   // v1.6.45: Fern-Stationen wie Zuege: komplette Neuanfrage
+    // Züge: komplette Neuanfrage der Fahrt (mit geplanter Abfahrtszeit)
+    if (currentBus && currentBus.tripId === tripId) selectTrip(sn, tripId, true);
+    return;
+  }
+  try {
+    const res = await apiFetch("kvg", TRIP_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: "tripId=" + encodeURIComponent(tripId)
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    const passages = (data.old || []).concat(data.actual || []);
+    for (const p of passages) {
+      const s = (t.stops || []).find(x => x.shortName === (p.stop && p.stop.shortName));
+      if (!s) continue;
+      if (p.actualTime) s.time = p.actualTime;
+      const key = s.key || (s.shortName + "|" + tripId);
+      const planned = (t.delay[key] && t.delay[key].plannedTime) || s.plannedTime || "";
+      const [ah, am] = (p.actualTime || "").split(":").map(Number);
+      const [ph, pm] = planned.split(":").map(Number);
+      if (isFinite(ah) && isFinite(am) && isFinite(ph) && isFinite(pm)) {
+        t.delay[key] = { plannedTime: planned, actualTime: p.actualTime,
+          delayMin: (ah * 60 + am) - (ph * 60 + pm), ts: Date.now() };
+      }
+    }
+  } catch (e) {}
+  renderPanels();
+}
+
+// Neue Stationsliste in den bestehenden Fahrtverlauf einschmelzen: bereits
+// geladene Stationen (auch solche, die die API später nicht mehr liefert)
+// bleiben erhalten, Zeiten werden aktualisiert, neue Stationen ergänzt.
+function mergeTripStops(t, newStops) {
+  if (!t.stops || !t.stops.length) { t.stops = newStops; return; }
+  const byId = new Map(t.stops.map(x => [x.shortName + "#" + (x.seq || 0), x]));
+  for (const ns of newStops) {
+    const k = ns.shortName + "#" + (ns.seq || 0);
+    const old = byId.get(k);
+    if (old) {
+      if (ns.time) old.time = ns.time;
+      if (ns.status) old.status = ns.status;
+      if (ns.name) old.name = ns.name;
+    } else { t.stops.push(ns); byId.set(k, ns); }
+  }
+  t.stops.sort((a, b) => (a.seq || 0) - (b.seq || 0));
+}
+// Abfahrts-Eintrag einer Station suchen: in den Live-Abfahrten (v.deps), den
+// geplanten Fahrplan-Einträgen (v.planned, z. B. nachts nachgeladen) und den
+// per „früher“ geladenen abgefahrenen Verbindungen (v.earlier). Geplante und
+// frühere KVG-Einträge stammen aus dem NAH.SH-Fahrplan (HAFAS-jid), ihre
+// Fahrtenverläufe laufen deshalb über NAH.SH-JourneyDetails (dbTrip), nicht
+// über die KVG-Live-Schnittstelle.
+function findDepOf(sn, tripId) {
+  const v = viewOf(sn);
+  if (!v) return null;
+  for (const d of (v.deps || [])) if (d.tripId === tripId) return d;
+  for (const d of (v.planned || [])) if (d.tripId === tripId) return d;
+  for (const d of (v.earlier || [])) if (d.tripId === tripId) return d;
+  return null;
+}
+
+async function selectTrip(sn, tripId, force) {
+  if (currentTrip && currentTrip.tripId === tripId && !force) {
+    // erneut angeklickt: nur Ansicht öffnen
+    renderBusPanel();
+    return;
+  }
+  const reuse = currentTrip && currentTrip.tripId === tripId && currentTrip.sn === sn;
+  // Aktualisierung (force): bestehenden Verlauf behalten und sichtbar lassen –
+  // die Stationen und bisherigen Inhalte werden nicht gelöscht.
+  if (!reuse) { currentTrip = { tripId, sn, stops: null, route: "", direction: "", delay: {}, missing: {}, progressIdx: -1, loading: true };
+    tripBeamGeo = null; }   // v1.6.83: Rauten-Stand gehoert zur Fahrt
+  else currentTrip.loading = true;
+  if (currentBus) currentBus.trip = currentTrip;   // Verlauf gehört zu diesem Fahrt-Unter-Reiter
+  if (currentBus) currentBus.tripOpen = true;   // Fahrtverlauf auftauen
+  if (force) {
+    for (const k of [...tripDelayCache.keys()]) {
+      if (k.endsWith("|" + tripId)) tripDelayCache.delete(k);
+    }
+  }
+  renderBusPanel();
+  const dep = findDepOf(sn, tripId);
+  if (isDB(sn) || isRS(sn) || (dep && dep.planned)) {
+    // Züge UND geplante KVG-Fahrten (Nachtfahrplan, „früher“): Der Fahrtverlauf
+    // kommt über NAH.SH-JourneyDetails – die KVG-Live-Schnittstelle kennt diese
+    // Fahrten (noch) nicht, ihre Trip-IDs sind HAFAS-jids. Bei geplanten KVG-
+    // Fahrten werden die NAH.SH-Stationen auf bekannte KVG-Haltestellen
+    // abgebildet (klickbar, GPS-Fortschritt, Wecker).
+    // v1.6.45: Fern-Stationen (RS:) ebenfalls - deren Trip-IDs sind nah.sh-jids,
+    // derselbe JourneyDetails-Weg. Bisher landeten sie im KVG-Zweig, der diese
+    // jids nicht kennt: kein Einzelfahrt-Verlauf, z. B. RE7 ab Hamburg Hbf.
+    await dbTrip(tripId, dep ? dep.plannedTime : null, !!dep && !!dep.planned);
+    if (currentBus && currentBus.tripId === tripId) { tripTitleSync(); renderBusPanel(); }
+    return;
+  }
+  try {
+    const res = await apiFetch("kvg", TRIP_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: "tripId=" + encodeURIComponent(tripId)
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    // bereits befahrene Haltestellen (old, DEPARTED) vor die restliche Fahrt hängen.
+    // Die Zeiten aus tripPassages sind die (prognostizierten) IST-Zeiten -> "Aktuell".
+    // Sie füllen die Spalte komplett beim Öffnen; die Spalte "Gep." (Soll) kommt je
+    // Station aus den Abfahrtstafeln und wird über den globalen ↻-Knopf geladen.
+    const mapKvgStop = p => ({
+      shortName: p.stop.shortName, name: p.stop.name,
+      time: p.actualTime, plannedTime: "",
+      status: p.status, seq: Number(p.stop_seq_num) || 0
+    });
+    mergeTripStops(currentTrip, (data.old || []).map(mapKvgStop)
+      .concat((data.actual || []).map(mapKvgStop)));   // einschmelzen statt ersetzen
+    currentTrip.route = data.routeName || "";
+    currentTrip.direction = data.directionText || "";
+    // Soll/Ist der Starthaltestelle aus der Abfahrtstafel übernehmen (keine Zusatzabfrage)
+    const dep0 = ((viewOf(sn) && viewOf(sn).deps) || []).find(d => d.tripId === tripId);
+    if (dep0 && dep0.plannedTime) {
+      const [ph, pm] = dep0.plannedTime.split(":").map(Number);
+      const [ah, am] = (dep0.actualTime || dep0.plannedTime).split(":").map(Number);
+      currentTrip.delay[sn + "|" + tripId] = {
+        plannedTime: dep0.plannedTime, actualTime: dep0.actualTime,
+        delayMin: (isFinite(ph) && isFinite(pm) && isFinite(ah) && isFinite(am))
+          ? (ah * 60 + am) - (ph * 60 + pm) : null,
+        ts: Date.now()
+      };
+    }
+    currentTrip.loading = false;
+    tripTitleSync();
+    // Einstiegshaltestelle: erster Stations-Durchgang dieser Fahrt an der
+    // angeklickten Station. Standardansicht des Verlaufs beginnt dort (Expand-
+    // Knopf zeigt den ganzen Lauf). Bestimmung wie bei den Zügen: Durchgang,
+    // dessen Zeit der Abfahrtszeit aus der Liste am nächsten kommt.
+    let fi = -1, fBest = null;
+    const depClock = (dep && (dep.actualTime || dep.plannedTime)) ||
+      (currentTrip.delay[sn + "|" + tripId] && currentTrip.delay[sn + "|" + tripId].actualTime) || "";
+    const [ch0, cm0] = depClock.split(":").map(Number);
+    (currentTrip.stops || []).forEach((s2, idx) => {
+      if (s2.shortName !== sn) return;
+      if (fi < 0) fi = idx;
+      if (!isFinite(ch0) || !isFinite(cm0)) return;
+      const t2 = s2.time || s2.plannedTime || "";
+      const [h2, m2] = t2.split(":").map(Number);
+      if (!isFinite(h2) || !isFinite(m2)) return;
+      const diff = Math.abs((h2 * 60 + m2) - (ch0 * 60 + cm0));
+      if (fBest == null || diff < fBest) { fBest = diff; fi = idx; }
+    });
+    currentTrip.fromIdx = fi > 0 ? fi : 0;
+    // Soll-Zeiten aller Haltestellen automatisch mitladen (mit Cache-TTL, Batches)
+    await kvgFillPlanned();
+  } catch (e) {
+    currentTrip.loading = false;
+    currentTrip.error = !(currentTrip.stops && currentTrip.stops.length);   // Alter Verlauf bleibt nutzbar
+  }
+  if (currentBus && currentBus.tripId === tripId) renderBusPanel();
+}
+
+// (Soll-Zeiten je Station der Kieler Busse sind nur einzeln abfragbar ->
+//  gebündelt über den globalen ↻-Knopf des Fahrtverlaufs, s. kvgFillPlanned)
+
+// Globale Aktualisierung für Busse: Soll-Zeit jeder Haltestelle der Fahrt aus
+// den Abfahrtstafeln (eine Abfrage je Haltestelle, alle auf einen Schlag)
+const TRIP_PLANNED_TTL_MS = 5 * 60 * 1000;   // Soll-Zeit-Abfragen: so lange gelten sie
+// Schlauer Abgleich der „Gep.“-Zeiten, wenn die exakte Trip-ID nicht im
+// Abfahrtsboard der Station steht (Fahrt schon aus dem Board-Fenster gerutscht,
+// Konto der „nächsten Abfahrten“ voll, etc.): Variante A – erwartete Soll-Zeit
+// an der Station aus den bekannten Zeiten der Nachbar-Stationen interpolieren
+// (beidseitig, ansonsten Näherung über typische 1,5 min je Station);
+// Variante B – im Board die Abfahrt derselben Linie + Richtung suchen, deren
+// Soll-Zeit der Erwartung am nächsten liegt („letzte live-eintragung“).
+function hhmmToMin(t) {
+  const [h, m] = String(t == null ? "" : t).split(":").map(Number);
+  return (isFinite(h) && isFinite(m)) ? (((h * 60 + m) % 1440) + 1440) % 1440 : null;
+}
+function circDiff(a, b) {
+  let d = a - b;
+  if (d > 720) d -= 1440; else if (d < -720) d += 1440;
+  return d;
+}
+function expectedPlannedMin(idxSelf, n, getMin) {
+  if (idxSelf == null || idxSelf < 0 || !n) return null;
+  let pj = null, pk = null;
+  for (let j = idxSelf - 1; j >= 0; j--) { const v = getMin(j); if (v != null) { pj = { i: j, v }; break; } }
+  for (let k = idxSelf + 1; k < n; k++) { const v = getMin(k); if (v != null) { pk = { i: k, v }; break; } }
+  const STEP = 1.5;   // Näherung: Stationstypische 1,5 min zwischen zwei Halten
+  if (pj && pk) return (((pj.v + ((idxSelf - pj.i) / ((pk.i - pj.i) || 1)) * circDiff(pk.v, pj.v)) % 1440) + 1440) % 1440;
+  if (pj) return ((pj.v + (idxSelf - pj.i) * STEP) % 1440 + 1440) % 1440;
+  if (pk) return (((pk.v - (pk.i - idxSelf) * STEP) % 1440) + 1440) % 1440;
+  return null;
+}
+function tripPlannedFallback(board, line, direction, expMin, tolMin) {
+  if (expMin == null) return null;
+  if (tolMin == null) tolMin = 25;
+  let best = null, bestDiff = null;
+  for (const x of (board || [])) {
+    if (!x || !x.plannedTime) continue;
+    if (line != null && String(x.patternText || "").trim() !== String(line || "").trim()) continue;
+    if (direction != null && String(x.direction || "").trim() !== String(direction || "").trim()) continue;
+    const xm = hhmmToMin(x.plannedTime);
+    if (xm == null) continue;
+    const ad = Math.abs(circDiff(xm, expMin));
+    if (ad > tolMin) continue;
+    if (bestDiff == null || ad < bestDiff) { best = x; bestDiff = ad; }
+  }
+  return best;
+}
+
+async function kvgFillPlanned() {
+  const tripId = currentTrip.tripId;
+  // nur Stationen ohne frische Soll-Zeit im Cache abfragen (Batches à 8)
+  const todo = (currentTrip.stops || []).filter(s => {
+    const key = s.key || (s.shortName + "|" + tripId);
+    const c = tripDelayCache.get(key);
+    return !c || Date.now() - (c.ts || 0) > TRIP_PLANNED_TTL_MS;
+  });
+  for (let bi = 0; bi < todo.length; bi += 8) {
+    await Promise.all(todo.slice(bi, bi + 8).map(async s => {
+      const key = s.key || (s.shortName + "|" + tripId);
+      const stopsArr = currentTrip.stops || [];
+      const idxSelf = stopsArr.indexOf(s);   // -1 möglich (Stopp nicht (mehr) in der Liste) -> ohne Fallback
+      try {
+        const res = await apiFetch("kvg", DEPART_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: "stop=" + encodeURIComponent(s.shortName)
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        const board = [...(data.actual || []), ...(data.oldActual || [])];
+        const fallbackFrom = Date.now();
+        let d = board.find(x => x.tripId === tripId);
+        if (d && !d.plannedTime) d = null;   // „sofort“-Resteintrag der eigenen Fahrt ohne Sollzeit ist kein verwertbarer Treffer
+        let matched = "exact";
+        const oldKnown = currentTrip.delay[key] || tripDelayCache.get(key) || {};
+        if (!d && oldKnown.plannedTime) {
+          // v1.6.66: Diese Station hat bereits eine ermittelte Soll-Zeit. Steht die
+          // eigene Fahrt gerade nicht (mehr) im Board („sofort“/abgefahren), bleibt
+          // die bekannte Zeit unverändert stehen – der Fallback darf NIEMALS die
+          // Planzeit einer anderen, späteren Fahrt derselben Linie übernehmen
+          // (Bug 27.11.2026: Linie 61 an der Haltestelle Schneiderkamp, Anzeige
+          // sprang von +4 auf -18 Minuten „zu früh“, weil das Board die eigene
+          // Fahrt nicht mehr kannte und der Fallback die nächste 61 mit 20:57
+          // zugeordnet hatte, während die Nachbarstationen korrekt +4 blieben).
+          const infoKeep = {
+            plannedTime: oldKnown.plannedTime,
+            actualTime: oldKnown.actualTime || oldKnown.plannedTime,
+            delayMin: oldKnown.delayMin != null ? oldKnown.delayMin : null,
+            ts: fallbackFrom, fallback: true   // exakte Zuordnung gerade nicht bestätigt
+          };
+          tripDelayCache.set(key, infoKeep);
+          currentTrip.delay[key] = infoKeep;
+          return;
+        }
+        if (!d) {
+          // Exakte Trip-ID nicht im Board -> schlauer Fallback (s. oben)
+          d = tripPlannedFallback(board, currentTrip.route, currentTrip.direction,
+            expectedPlannedMin(idxSelf, stopsArr.length, i => {
+              const s2 = stopsArr[i];
+              if (!s2 || i == null) return null;
+              const k2 = s2.key || (s2.shortName + "|" + tripId);
+              const c2 = tripDelayCache.get(k2) || currentTrip.delay[k2];
+              return hhmmToMin((c2 && c2.plannedTime) || s2.plannedTime || s2.time || (c2 && c2.actualTime));
+            }));
+          matched = "fallback";
+        }
+        if (!d || !d.plannedTime) return;
+        const old = currentTrip.delay[key] || {};
+        const actualTime = old.actualTime || d.actualTime || d.plannedTime;
+        const [ph, pm] = d.plannedTime.split(":").map(Number);
+        const [ah, am] = actualTime.split(":").map(Number);
+        const info = {
+          plannedTime: d.plannedTime, actualTime,
+          delayMin: (isFinite(ph) && isFinite(pm) && isFinite(ah) && isFinite(am))
+            ? (ah * 60 + am) - (ph * 60 + pm) : null,
+          ts: fallbackFrom
+        };
+        if (matched === "fallback") info.fallback = true;   // Kennung: nicht exakt zugeordnet
+        tripDelayCache.set(key, info);
+        currentTrip.delay[key] = info;
+      } catch (e) {}
+    }));
+  }
+}
+
+// ---------- GPS-Fortschritt im Fahrtverlauf (reine Funktion, testsicher) ----------
+// Station wird als erreicht markiert, sobald die Position auf 50 m heran ist.
+// Der Zeitpunkt der Markierung wird anhand der relativen Geschwindigkeit aus dem
+// Positionsverlauf auf den Moment projiziert, in dem die Station wirklich
+// passiert wird (ETA) – nicht auf den Moment des 50-m-Kreuzens.
+// Beim Verlassen des 50-m-Radius entscheidet die BEWEGUNGSRICHTUNG (Vektor aus
+// dem Positionsverlauf, verglichen mit den Koordinaten der nächsten und der
+// vorherigen Station): Richtung nächste Station -> Fortschritt committen
+// (Station bleibt durchgestrichen); Richtung vorherige Station (typische
+// Positionsungenauigkeit) -> temporär zurücknehmen, bei erneuter Annäherung
+// wird wieder markiert. Ohne nutzbare Richtung gilt das alte Verhalten
+// (committen) als Fallback.
+const TRIP_MARK_M = 50;            // Annäherung: Station als „erreicht“ markieren
+const TRIP_MARK_ETA_MAX_MS = 180000;   // Projektion maximal 3 Minuten voraus
+const TRIP_TRAIL_MS = 5 * 60 * 1000;    // Positionsverlauf: letzte 5 Minuten
+const TRIP_DOT_MAX_M = 300;        // Leuchtpunkt-Cut-off: Abstand zur Verlaufs-Linie
+const TRIP_DOT_NEAR_M = 240;       // Hysterese: erst ab hier blendet der Punkt wieder ein
+const TRIP_DOT_PREF_M = 120;        // Kleberei: der LAUFENDE Abschnitt behaelt den Punkt bis zu dieser Distanz-Ersparnis des besten Konkurrenten
+const TRIP_AMB_D = 100;             // v1.6.17 Mehrdeutigkeit: Zweit-Kandidat hoechstens so viel Meter weiter entfernt
+const TRIP_AMB_GAP = 2;             // und im Verlauf klar versetzt (Stationen/Segmente Abstand): Dann entscheidet die Zeit, sonst die GPS-Geometrie
+const ROUTE_DOT_WALK_DET = 1.6;     // Zubringer-Ellipse: das 1,6-fache der Weglaenge begrenzt, wie weit abseits die Strang-Projektion gilt
+const ROUTE_DOT_WALK_ADD_M = 250;   // Grund-Spielraum der Ellipse in Metern: erlaubt Umwege entlang des echten Wegs (Strassen, Wege-Schleifen)
+let tripDotFar = false, routeDotFar = false;   // Hysterese-Zustand der beiden Leuchtpunkte
+// v1.6.76 (Timo): Strahl-Zustaende ueber Re-Renders retten. Panels bauen ihr
+// innerHTML bei jedem Countdown-/Echtzeit-Tick neu; frische Strahl-Elemente
+// starteten bei Hoehe 0 und wuchsen per 1-s-Transition neu hoch, deshalb
+// "baute sich der Strahl alle paar Sekunden wieder auf". Beim Rendern werden
+// die zuletzt gesetzten Werte inline mitgegeben, der Ticker aktualisiert
+// danach weich weiter. Punkte entfallen bewusst (Timo: nur der Strahl).
+let tripBeamLast = { show: false, top: null, h: null };
+let tripBeamGeo = null;      // v1.6.83: letzter akzeptierter GPS-Stand {i0,i1,f} (Raute), friert zwischen den Rauten ein
+const routeFillLast = {};      // si -> Hoehe in Prozent ( gewaehlte Route, .rfill)
+const routeTFFillLast = {};   // si -> {top,h} ( aufgeklaapter Verlauf, .rttripfill)
+function tripProgressUpdate(trip, pos, nowMs, opts) {
+  const out = { atIdx: null, commitIdx: null, revoke: false, etaTs: null, suspect: false };
+  if (!trip || !trip.stops || !trip.stops.length || !pos) return out;
+  const coordsOf = opts && opts.coordsOf;
+  if (!coordsOf) return out;
+  // Positionsverlauf führen (jeder Aufruf prüft auf neue Position)
+  const trail = (trip.gpsTrail = trip.gpsTrail || []);
+  const lastT = trail.length ? trail[trail.length - 1] : null;
+  if (!lastT || lastT.ts < nowMs - 500 ||
+      Math.abs(lastT.lat - pos.lat) > 1e-7 || Math.abs(lastT.lon - pos.lon) > 1e-7) {
+    trail.push({ lat: pos.lat, lon: pos.lon, ts: nowMs });
+  }
+  while (trail.length && (nowMs - trail[0].ts > TRIP_TRAIL_MS || trail.length > 12)) trail.shift();
+  // Bewegungsvektor + Geschwindigkeit: ältester Punkt im Verlag gegen aktuell
+  let h = null, speed = 0;
+  if (trail.length >= 2) {
+    const p0 = trail[0];
+    const dt = (nowMs - p0.ts) / 1000;
+    if (dt >= 3) {
+      const dLat = pos.lat - p0.lat, dLon = pos.lon - p0.lon;
+      const dm = dist(p0, pos);
+      if (dm >= 2) { h = { lat: dLat, lon: dLon }; speed = dm / dt; }   // < 2 m: steht (fast) still
+    }
+  }
+  // Plausibilität: Kann die Fahrt an der Station gerade wirklich sein?
+  // (Maßstab: Abfahrtszeit dort, erweitertes Fenster; wie im Rendering)
+  const plausible = i => {
+    const s = trip.stops[i];
+    const key0 = s.key || (s.shortName + "|" + trip.tripId);
+    const dl0 = trip.delay[key0];
+    const depStr = (dl0 && dl0.actualTime) || s.time || s.plannedTime || "";
+    const [dh0, dm0] = depStr.split(":").map(Number);
+    if (!isFinite(dh0) || !isFinite(dm0)) return true;   // keine Zeitinfo -> zulassen
+    const n0 = new Date(nowMs);
+    const nowMin0 = n0.getHours() * 60 + n0.getMinutes() + n0.getSeconds() / 60;
+    const depMin0 = dh0 * 60 + dm0;
+    let tripLagMin = 0;
+    for (const k in trip.delay) {
+      const dd = trip.delay[k];
+      if (dd && dd.delayMin != null && dd.delayMin > tripLagMin) tripLagMin = dd.delayMin;
+    }
+    const hasActual = !!(dl0 && dl0.actualTime) || !!s.time;
+    const winBefore = 3;
+    const winAfter = hasActual ? 5 : tripLagMin + 5;
+    if (nowMin0 < depMin0 - winBefore || nowMin0 > depMin0 + winAfter) {
+      if (opts && typeof opts.onSuspect === "function") opts.onSuspect(i);
+      out.suspect = true;
+      return false;
+    }
+    return true;
+  };
+  // Nächste plausible Station im 50-m-Radius (bei mehreren die mit dem
+  // kleinsten Abstand). opts.skipAt(i) -> true haelt eine Station VON ALLEM
+  // GPS fern: keine "hier"-Markierung, keine GPS-Uhr, kein GPS-ETA
+  // (v1.6.7: die Einstiegs-/Abfahrtsstation eines Routen-Abschnitts; das
+  // eigene Fusz-GPS dort waere eine Abfahrts-Vorhersage aus dem Nichts -
+  // am Start zaehlt allein Echtzeit bzw. Fahrplan).
+  let best = null;
+  const skipAt = opts && typeof opts.skipAt === "function" ? opts.skipAt : null;
+  for (let i = 0; i < trip.stops.length; i++) {
+    const c = coordsOf(i);
+    if (!c) continue;
+    if (skipAt && skipAt(i)) continue;
+    const dm = dist(pos, c);
+    if (dm > TRIP_MARK_M) continue;
+    if (best != null && dm >= best.dm) continue;
+    if (!plausible(i)) continue;
+    best = { i, dm };
+  }
+  if (best != null) {
+    out.atIdx = best.i;
+    // ETA: projizierter Moment des Passierens der Station selbst („50 m weiter
+    // auf die Station verlegt“). Nur bei Bewegung; sonst live Uhr wie gehabt.
+    if (speed >= 0.5 && best.dm > 2) {
+      const eta = nowMs + (best.dm / speed) * 1000;
+      out.etaTs = Math.min(eta, nowMs + TRIP_MARK_ETA_MAX_MS);
+    }
+    return out;
+  }
+  // Kein 50-m-Treffer. Stand die Position zuletzt an einer Station (alter atIdx),
+  // entscheidet die Bewegungsrichtung über committen oder temporäres Zurücknehmen.
+  const prev = trip.atIdx;
+  if (prev == null) return out;
+  const posPrev = coordsOf(prev);
+  if (!posPrev || dist(pos, posPrev) <= TRIP_MARK_M) return out;   // noch drin (implausibel geworden)
+  const prevC = prev > 0 ? coordsOf(prev - 1) : null;
+  const nextC = prev < trip.stops.length - 1 ? coordsOf(prev + 1) : null;
+  if (h && prevC && nextC) {
+    const dotPrev = h.lat * (prevC.lat - pos.lat) + h.lon * (prevC.lon - pos.lon);
+    const dotNext = h.lat * (nextC.lat - pos.lat) + h.lon * (nextC.lon - pos.lon);
+    if (dotPrev > 0 && dotPrev > dotNext) { out.revoke = true; return out; }   // Richtung vorherige: zurücknehmen
+  }
+  out.commitIdx = prev;   // Richtung nächste Station / ohne Richtung: committen
+  return out;
+}
+
+function tripSectionHTML() {
+  if (!currentTrip || !currentBus || currentTrip.tripId !== currentBus.tripId) return "";
+  let html = '<div class="trip"><i class="tripbeam"' +   // v1.6.11: Raum-Zeit-Strahl; v1.6.76: letzter Stand inline, damit Re-Renders nicht von 0 neu hochwachsen
+    (tripBeamLast.show && tripBeamLast.top != null && tripBeamLast.h != null
+      ? ' style="display:block;top:' + tripBeamLast.top + 'px;height:' + tripBeamLast.h + 'px"'
+      : '') + '></i>';
+  if (currentTrip.loading && (!currentTrip.stops || !currentTrip.stops.length)) {
+    html += '<small class="rowinfo dim">Fahrtverlauf wird geladen …</small></div>';
+    return html;
+  }
+  if (currentTrip.error || !currentTrip.stops || !currentTrip.stops.length) {
+    html += '<small class="rowinfo dim">Fahrtverlauf gerade nicht verfügbar.</small></div>';
+    return html;
+  }
+  const pos = livePos();
+  const tstops = currentTrip.stops;
+  // Raum-Zeit-Fahrtbeobachtung: DER angesehene Verlauf (gesamte Fahrt) füttert
+  // die Raum-Zeit-Karte; die Fahrzeug-Erkennung behält Vorrang, wenn sie
+  // gerade auf genau dieser Fahrt läuft.
+  const sztW = sztTripWatch(currentTrip, tstops);
+  const sztWVeh = sztFresh();
+  // Fortschritt (GPS, NUR Live-Ortung): Station wird ab 50 m Annäherung als erreicht markiert;
+  // Richtung (vorherige/nächste Station) und Geschwindigkeit bestimmen, ob der
+  // Stand beim Verlassen committen oder temporär zurückgenommen wird. Details:
+  // tripProgressUpdate (reine Funktion, weiter oben).
+  let gpsKey = null;   // Station im 50-m-Radius (plausibel): dort live Ist-Abfahrt füllen
+  if (pos) {
+    const pr = tripProgressUpdate(currentTrip, pos, Date.now(), {
+      coordsOf: i => {
+        if (tstops[i] && tstops[i].lat != null) return tstops[i];   // NAH.SH-Lauf: eigene Koordinaten
+        const st = stops.find(x => x.shortName === tstops[i].shortName) || dbStopOf(tstops[i].shortName);
+        return st ? st : null;
+      },
+      onSuspect: () => triggerSuspectRefetch(currentTrip.sn, currentTrip.tripId)
+    });
+    if (pr.atIdx != null) {
+      currentTrip.atIdx = pr.atIdx;
+      currentTrip.mark = pr.etaTs != null ? { idx: pr.atIdx, etaTs: pr.etaTs } : null;
+      gpsKey = tstops[pr.atIdx].key || (tstops[pr.atIdx].shortName + "|" + currentTrip.tripId);
+      notifyTripProgress(pr.atIdx);
+    } else if (currentTrip.atIdx != null) {
+      // 50-m-Radius verlassen: Richtung nächste Station -> committen (bleibt
+      // durchgestrichen); Richtung vorherige Station -> temporär zurücknehmen.
+      if (pr.commitIdx != null) {
+        currentTrip.progressIdx = Math.max(currentTrip.progressIdx, pr.commitIdx);
+      }
+      currentTrip.atIdx = null;
+      currentTrip.mark = null;
+    }
+  }
+  const done = currentTrip.progressIdx;
+  const last = tstops.length - 1;
+  // Standardansicht: nur die Stationen ab der Einstiegshaltestelle (auf Klick im
+  // Stationsdialog / Routing). Expand-Knopf oben schaltet auf den ganzen Lauf.
+  const fromRaw = currentTrip.expand ? 0 :
+    (currentTrip.fromIdx != null ? currentTrip.fromIdx :
+      (currentTrip.startIdx != null ? currentTrip.startIdx : 0));
+  const theFrom = Math.max(0, Math.min(fromRaw || 0, last));
+  const hasFrom = theFrom > 0 || currentTrip
