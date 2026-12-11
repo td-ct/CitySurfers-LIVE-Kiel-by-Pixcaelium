@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 /**
- * delfirouting.php - v0.2.21
+ * delfirouting.php - v0.2.22
  * Eigenes deutschlandweites OEPNV-Routing (Tuer zu Tuer) aus DELFI-Fahrplandaten.
  * Primaerquelle ist das DODP-Gesamtdeutschland-Zip (opendata-oepnv.de,
  * Soll-Daten bis ca. 31.3.2027, einmaliger Vollbau mit 128-Tage-Bitmasken je
@@ -11,6 +11,12 @@ declare(strict_types=1);
  * Zubringer-/Ziellaeufe OSRM-geroutet (FOSSGIS, Fallback Luftlinie 1,3x mit
  * 5 km/h), Modi &vm=walk|bike|ebike|scoot (17/22/18 km/h, +2 min Handhabung).
  *
+ * v0.2.22 time=HH:MM-Alias (11.12.2026, Timo-Fund live): Die App sendet seit
+ *   v1.6.42 die Abfahrtszeit als time=HH:MM (damals gegen einen nie live
+ *   gegangenen Server-Stand, der dep als Koordinate belegte). Der Route-Modus
+ *   las aber nur dep=, also plante JEDE App-Routensuche ab jetzt, egal welche
+ *   Uhrzeit gewaehlt war (Screenshot-Befund 20:58). Fix: time= wird als Alias
+ *   fuer dep= akzeptiert (time gewinnt, falls beide gesetzt sind).
  * v0.2.21 Routing auf Zieldatum (11.12.2026, Timo-Fund live): Der Route-Modus
  *   kannte keinen Datums-Parameter, die App schickt bei gewaehltem Datum nur
  *   dep=HH:MM, gewaehlte Daten waren also wirkungslos (immer heutiger
@@ -359,7 +365,7 @@ declare(strict_types=1);
  * PHP pack:route N/V/n/v/P/g == Python struct '>I'/'<I'/'<H'/'<Q'/'<f'.
  */
 
-const DFR_V          = 'delfirouting 0.2.21';
+const DFR_V          = 'delfirouting 0.2.22';
 const DFR_TT_URL     = '';            /* DODP opendata-oepnv.de-Link (spaeter) */
 const DFR_RT_URL     = 'https://realtime.gtfs.de/realtime-free.pb';
 const DFR_DODP_FRESH = 1814400;       /* DODP-Zip zaehlt 21 Tage als frisch */
@@ -3095,7 +3101,7 @@ function dfr_query_run(array $q): void {
             'msg' => 'Noch kein Tagesindex. Erst import=1 bzw. warm=1 ausfuehren.']);
     }
     $from = $q['from'] ?? ''; $to = $q['to'] ?? '';
-    $depS = $q['dep'] ?? '';
+    $depS = (string)($q['time'] ?? $q['dep'] ?? '');   /* v0.2.22: time=-Alias, App sendet time= */
     $walk = (int)($q['walk'] ?? 1500);
     $limit = (int)($q['limit'] ?? DFR_RESULTS);
     $vm = strtolower(trim((string)($q['vm'] ?? 'walk')));
@@ -3368,7 +3374,7 @@ function dfr_rc_put(string $k, array $out): void {
                 dfr_query_run($q);
             }
             dfr_out(['ok' => false, 'code' => 'params',
-                'msg' => 'Parameter: from=lat,lon to=lat,lon dep=HH:MM day=JJJJMMTT walk=200..5000 limit=1..8 vm=walk|bike|ebike|scoot dbg=1 | probe=1 | warm=1 | trip=<TripNr>']);
+                'msg' => 'Parameter: from=lat,lon to=lat,lon dep|time=HH:MM day=JJJJMMTT walk=200..5000 limit=1..8 vm=walk|bike|ebike|scoot dbg=1 | probe=1 | warm=1 | trip=<TripNr>']);
     }
     } catch (Throwable $e) {
         dfr_out(['ok' => false, 'code' => 'fatal',
