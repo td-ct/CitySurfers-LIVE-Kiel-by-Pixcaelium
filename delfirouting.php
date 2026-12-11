@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 /**
- * delfirouting.php - v0.2.20
+ * delfirouting.php - v0.2.21
  * Eigenes deutschlandweites OEPNV-Routing (Tuer zu Tuer) aus DELFI-Fahrplandaten.
  * Primaerquelle ist das DODP-Gesamtdeutschland-Zip (opendata-oepnv.de,
  * Soll-Daten bis ca. 31.3.2027, einmaliger Vollbau mit 128-Tage-Bitmasken je
@@ -11,6 +11,16 @@ declare(strict_types=1);
  * Zubringer-/Ziellaeufe OSRM-geroutet (FOSSGIS, Fallback Luftlinie 1,3x mit
  * 5 km/h), Modi &vm=walk|bike|ebike|scoot (17/22/18 km/h, +2 min Handhabung).
  *
+ * v0.2.21 Routing auf Zieldatum (11.12.2026, Timo-Fund live): Der Route-Modus
+ *   kannte keinen Datums-Parameter, die App schickt bei gewaehltem Datum nur
+ *   dep=HH:MM, gewaehlte Daten waren also wirkungslos (immer heutiger
+ *   Fahrplan). Neu: day=JJJJMMTT bei from/to-Queries; gueltig im Bereich
+ *   day0+0..127 (Vergangenheit ab day0 eingeschlossen, z.B. die gestrige
+ *   17:45-Uhr-Route); die Wellen-Engine laeuft dann auf dem Bitmap-Tag des
+ *   Zieldatums. Echtzeit und Verspaetungs-Heuristik bleiben auf heute
+ *   beschraenkt (day != heute = reiner Soll-Fahrplan). Der Ergebnis-Cache
+ *   trennt automatisch (ix->day steht schon im Schluessel). Kein Warm-up
+ *   noetig: die 128-Tage-Bitmaske liegt im einmal gebauten Index.
  * v0.2.20 Lauf-Bein-Fixes (4.12.2026, Timo-Fund live Suchsdorf): (1)
  *   transfers.txt-Parent-Paare tragen Puffer-Gehzeiten (3 min fuer 7 m
  *   Suchsdorf->Suchsdorf); wenn beide Stops Koordinaten haben, deckelt die
@@ -349,7 +359,7 @@ declare(strict_types=1);
  * PHP pack:route N/V/n/v/P/g == Python struct '>I'/'<I'/'<H'/'<Q'/'<f'.
  */
 
-const DFR_V          = 'delfirouting 0.2.20';
+const DFR_V          = 'delfirouting 0.2.21';
 const DFR_TT_URL     = '';            /* DODP opendata-oepnv.de-Link (spaeter) */
 const DFR_RT_URL     = 'https://realtime.gtfs.de/realtime-free.pb';
 const DFR_DODP_FRESH = 1814400;       /* DODP-Zip zaehlt 21 Tage als frisch */
@@ -3108,6 +3118,21 @@ function dfr_query_run(array $q): void {
         dfr_out(['ok' => false, 'code' => 'params',
             'msg' => 'Koordinaten ausserhalb Deutschlands.']);
     }
+    /* v0.2.21: day=JJJJMMTT - Routing auf dem Fahrplantag des Zieldatums
+     * (day0+0..127, Vergangenheit ab day0 eingeschlossen). Ohne day bleibt
+     * alles wie bisher: heutiger Index-Tag. Echtzeit unten nur bei heute. */
+    $dayS = trim((string)($q['day'] ?? ''));
+    if ($dayS !== '') {
+        $dayOk = $ix->src === 'dodp' && strlen($dayS) === 8 && ctype_digit($dayS)
+            && checkdate((int)substr($dayS, 4, 2), (int)substr($dayS, 6, 2), (int)substr($dayS, 0, 4));
+        $dayDiff = $dayOk ? dfr_day_diff($ix->day0, $dayS) : -1;
+        if ($dayDiff < 0 || $dayDiff >= DFR_SVC_DAYS) {
+            dfr_out(['ok' => false, 'code' => 'params',
+                'msg' => 'day muss JJJJMMTT sein und im Index liegen (day0+0..127).']);
+        }
+        $ix->day = $dayS;          /* Cache-Schluessel + Ausgabe + Echtzeit-Gate */
+        $ix->dayIdx = $dayDiff;    /* Wellen-Engine: Bitmap-Tag des Zieldatums */
+    }
     $depMin = null;
     if ($depS !== '') $depMin = dfr_hm2min($depS);
     if ($depMin === null) {
@@ -3343,7 +3368,7 @@ function dfr_rc_put(string $k, array $out): void {
                 dfr_query_run($q);
             }
             dfr_out(['ok' => false, 'code' => 'params',
-                'msg' => 'Parameter: from=lat,lon to=lat,lon dep=HH:MM walk=200..5000 limit=1..8 vm=walk|bike|ebike|scoot dbg=1 | probe=1 | warm=1 | trip=<TripNr>']);
+                'msg' => 'Parameter: from=lat,lon to=lat,lon dep=HH:MM day=JJJJMMTT walk=200..5000 limit=1..8 vm=walk|bike|ebike|scoot dbg=1 | probe=1 | warm=1 | trip=<TripNr>']);
     }
     } catch (Throwable $e) {
         dfr_out(['ok' => false, 'code' => 'fatal',
