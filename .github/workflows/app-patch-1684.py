@@ -7,11 +7,16 @@ rep = {"steps": [], "ok": True}
 def note(step, detail=""):
     rep["steps"].append({"step": step, "detail": detail})
 
+HINTS = {"droute-day": "function drouteQuery", "gradle-name": "versionName"}
+
 def must(s, old, new, name):
     n = s.count(old)
     if n != 1:
         rep["ok"] = False
-        note(name, "anchor count=" + str(n))
+        hint = HINTS.get(name, name)
+        i = s.find(hint)
+        ctx = s[max(0, i - 100): i + 900] if i >= 0 else "(Hint nicht gefunden: " + hint + ")"
+        note(name, "anchor count=" + str(n) + " | CTX: " + ctx.replace("\n", "\\n"))
         return s
     note(name, "applied")
     return s.replace(old, new)
