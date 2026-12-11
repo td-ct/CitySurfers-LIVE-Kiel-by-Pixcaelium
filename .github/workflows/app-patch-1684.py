@@ -34,8 +34,8 @@ try:
     s = open("index.html", encoding="utf-8").read()
     orig_len = len(s)
     s = must(s,
-        '"&dep=" + t.time.slice(0, 2) + ":" + t.time.slice(2, 4) + "&limit=8" +',
-        '"&dep=" + t.time.slice(0, 2) + ":" + t.time.slice(2, 4) + "&day=" + t.date + "&limit=8" +',
+        '"&time=" + t.time.slice(0, 2) + ":" + t.time.slice(2, 4) + "&limit=8" +',
+        '"&time=" + t.time.slice(0, 2) + ":" + t.time.slice(2, 4) + "&day=" + t.date + "&limit=8" +',
         "droute-day")
     s = must(s,
         "  const depMs = Math.max(routeWhenDepMs(), Date.now() - 60000);",
@@ -45,7 +45,7 @@ try:
     s = must(s, "(Stand v1.6.83)", "(Stand v1.6.84)", "stand")
     g = open("android/app/build.gradle", encoding="utf-8").read()
     g = must(g, "versionCode 211", "versionCode 212", "gradle-code")
-    g = must(g, 'versionName "1.6.83"', 'versionName "1.6.84"', "gradle-name")
+    g = must(g, "versionName '1.6.83'", "versionName '1.6.84'", "gradle-name")
     if not rep["ok"]:
         push_report_only()
         sys.exit(1)
