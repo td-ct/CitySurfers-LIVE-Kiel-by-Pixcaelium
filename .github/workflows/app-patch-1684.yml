@@ -1,0 +1,17 @@
+name: App-Patch v1.6.84
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/app-patch-1684.yml']
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Patch anwenden
+        run: python3 .github/workflows/app-patch-1684.py
+      - name: Ergebnis melden
+        if: always()
+        run: cat .build/v1684-report.json || true
