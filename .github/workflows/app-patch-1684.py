@@ -1,5 +1,7 @@
+import os
 import json, re, subprocess, sys, hashlib
 
+os.makedirs(".build", exist_ok=True)
 rep = {"steps": [], "ok": True}
 
 def note(step, detail=""):
