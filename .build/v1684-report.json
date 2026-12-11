@@ -1,0 +1,29 @@
+{
+ "steps": [
+  {
+   "step": "droute-day",
+   "detail": "anchor count=0"
+  },
+  {
+   "step": "direct-time",
+   "detail": "applied"
+  },
+  {
+   "step": "verline",
+   "detail": "applied"
+  },
+  {
+   "step": "stand",
+   "detail": "applied"
+  },
+  {
+   "step": "gradle-code",
+   "detail": "applied"
+  },
+  {
+   "step": "gradle-name",
+   "detail": "anchor count=0"
+  }
+ ],
+ "ok": false
+}
