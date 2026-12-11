@@ -2,7 +2,7 @@
  "steps": [
   {
    "step": "droute-day",
-   "detail": "anchor count=0 | CTX: ind === \"jny\" || s.kind === \"walk\" || s.kind === \"bike\" || s.kind === \"scoot\"),\\n    secs: secs };\\n}\\nfunction drouteQuery(dc, ac, t) {   // v1.6.10: Query-Bau inkl. Zubringer-Modus (Server &vm=)\\n  // v1.6.42: Der Server (delfirouting 0.2.17) hat \"dep\" als KOORDINATEN-Parameter\\n  // (Start-/Zwischenort) belegt, die Abfahrtszeit heisst jetzt \"time=HH:MM\" -\\n  // die App sendete noch \"dep=HH:MM\", der Server antwortete darauf nur noch\\n  // \"dep muss lat,lon sein (dezimal)\" und delfirouting fiel in JEDES Ergebnis weg.\\n  return \"?from=\" + dc.lat.toFixed(5) + \",\" + dc.lon.toFixed(5) +\\n    \"&to=\" + ac.lat.toFixed(5) + \",\" + ac.lon.toFixed(5) +\\n    \"&time=\" + t.time.slice(0, 2) + \":\" + t.time.slice(2, 4) + \"&limit=8\" +\\n    (drouteVM() ? \"&vm=\" + drouteVM() : \"\");\\n}\\nasync function drouteSearch(dc, ac) {   // Verbindungssuche gegen delfirouting.php (v1.6.0; v1.6.10: vm-Modi)\\n  const t = routeWhen();   // {date yyyymmdd, time HHMM00} - Server prueft selbst, dep=HH:MM\\n  const q = drouteQuery(dc, ac, "
+   "detail": "applied"
   },
   {
    "step": "direct-time",
@@ -22,8 +22,19 @@
   },
   {
    "step": "gradle-name",
-   "detail": "anchor count=0 | CTX: Id 'de.timodamm.citysurfers'\\n        minSdk 24\\n        targetSdk 34\\n        versionCode 212\\n        versionName '1.6.83'\\n        manifestPlaceholders = [appLabel: \"@string/app_name\"]\\n    }\\n\\n    buildTypes {\\n        debug {\\n            applicationIdSuffix '.debug'\\n            manifestPlaceholders = [appLabel: \"@string/app_name_debug\"]\\n        }\\n        release {\\n            minifyEnabled false\\n            // Release-APK mit Debug-Key signieren: direkt installierbar.\\n            // (Ohne feste Signierung erzeugt jeder CI-Lauf einen neuen Key,\\n            // App-Updates also per Deinstallieren+Neuinstallieren.)\\n            signingConfig signingConfigs.debug\\n        }\\n    }\\n\\n    compileOptions {\\n        sourceCompatibility JavaVersion.VERSION_17\\n        targetCompatibility JavaVersion.VERSION_17\\n    }\\n\\n    kotlinOptions {\\n        jvmTarget = '17'\\n    }\\n}\\n\\ndependencies {\\n    implementation 'com.google.android.gms:play-services-location:21.3.0'\\n}"
+   "detail": "applied"
+  },
+  {
+   "step": "write",
+   "detail": "index.html 1254477 -> 1254576 Zeichen"
+  },
+  {
+   "step": "node-check",
+   "detail": "1 Bloecke, 0 Fehler"
   }
  ],
- "ok": false
+ "ok": true,
+ "index_bytes": 1264746,
+ "index_md5": "4b63e2e65ff0b313c677169beb5ce3b2",
+ "gradle_md5": "6e0c4961da62e47f1ecf9d7a863f182e"
 }
