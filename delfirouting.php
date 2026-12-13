@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 /**
- * delfirouting.php - v0.2.23
+ * delfirouting.php - v0.2.24
  * Eigenes deutschlandweites OEPNV-Routing (Tuer zu Tuer) aus DELFI-Fahrplandaten.
  * Primaerquelle ist das DODP-Gesamtdeutschland-Zip (opendata-oepnv.de,
  * Soll-Daten bis ca. 31.3.2027, einmaliger Vollbau mit 128-Tage-Bitmasken je
@@ -11,6 +11,17 @@ declare(strict_types=1);
  * Zubringer-/Ziellaeufe OSRM-geroutet (FOSSGIS, Fallback Luftlinie 1,3x mit
  * 5 km/h), Modi &vm=walk|bike|ebike|scoot (17/22/18 km/h, +2 min Handhabung).
  *
+ * v0.2.24 Katalog-GANZSTATION (13.12.2026, Timo-Fund live An der Au): Der
+ *   stopcatalog lieferte nur die Abfahrte des NAECHSTEN Bussteigs; an der Au
+ *   stehen zwei Haltestellen (17 m auseinander, je Richtung einer, DELFI-IDs
+ *   de:01002:48969::1/::2, parent_station nicht auswertbar), die Gegenrichtung
+ *   fehlte komplett. Fix dreiteilig: (1) stopcatalog deckt die GANZE Station
+ *   ab: alle Bus-/Bahnsteige, Abfahrts-Union je Tag, je dep stop_nr/stop_name,
+ *   Doppelte (trip+seq) gefiltert. (2) NEU dfr_stop_merge: Gruppen ohne
+ *   parent mit identischem kleingeschriebenem Stationsnamen und Schwerpunkt
+ *   <= 300 m verschmelzen zu EINER Station; wirkt auch in stopsearch und
+ *   stopnear (An der Au = eine Station mit zwei Plattformen). (3) stop-Objekt
+ *   des stopcatalog mit id und platforms.
  * v0.2.23 Stop-Katalog (13.12.2026, Issue #1, TransFinitLauncher): Drei neue
  *   GET-Modi ohne Einfluss auf App/Routing: stopsearch=<name> liefert EXAKTE
  *   und AHNLICHE Stations-Treffer in EINER Antwort (Faltung: klein,
@@ -377,7 +388,7 @@ declare(strict_types=1);
  * PHP pack:route N/V/n/v/P/g == Python struct '>I'/'<I'/'<H'/'<Q'/'<f'.
  */
 
-const DFR_V          = 'delfirouting 0.2.23';
+const DFR_V          = 'delfirouting 0.2.24';
 const DFR_TT_URL     = '';            /* DODP opendata-oepnv.de-Link (spaeter) */
 const DFR_RT_URL     = 'https://realtime.gtfs.de/realtime-free.pb';
 const DFR_DODP_FRESH = 1814400;       /* DODP-Zip zaehlt 21 Tage als frisch */
@@ -3262,9 +3273,9 @@ function dfr_stop_station(string $gk, array $rows): array {
     foreach ($rows as $m) {
         $p = ['nr' => (int)$m['nr'], 'name' => $m['name'],
             'lat' => round((float)$m['lat'], 5), 'lon' => round((float)$m['lon'], 5)];
-        if ($m['dist'] !== null) {
+        if (($m['dist'] ?? null) !== null) {
             $p['distance_m'] = (int)$m['dist'];
-            $p['walk_min'] = $m['walk'];
+            $p['walk_min'] = $m['walk'] ?? null;
         }
         $plat[] = $p;
         $sumLa += (float)$m['lat']; $sumLo += (float)$m['lon']; $n++;
@@ -3274,12 +3285,49 @@ function dfr_stop_station(string $gk, array $rows): array {
     $st = ['id' => $gk, 'name' => $nameBest,
         'lat' => round($sumLa / max(1, $n), 5), 'lon' => round($sumLo / max(1, $n), 5),
         'platforms' => $plat];
-    if ($n > 0 && $rows[0]['dist'] !== null) {
+    if ($n > 0 && ($rows[0]['dist'] ?? null) !== null) {
         /* rows sind nach Distanz sortiert: naechste Plattform praegt die Station */
         $st['distance_m'] = (int)$rows[0]['dist'];
         $st['walk_min'] = $rows[0]['walk'];
     }
     return $st;
+}
+
+/** v0.2.24: Gruppen ohne parent, aber mit identischem (kleingeschriebenem)
+ *  Stationsnamen und Schwerpunkt <= 300 m, verschmelzen zu EINER Station
+ *  (An-der-Au-Fall: Richtungshaltestellen ohne parent_station). */
+function dfr_stop_merge(array $grp): array {
+    if (count($grp) < 2) return $grp;
+    $meta = [];                     /* gk => [nameKlein, mittlereLat, mittlereLon] */
+    foreach ($grp as $gk => $rows) {
+        $best = null; $sla = 0.0; $slo = 0.0; $n = 0;
+        foreach ($rows as $r) {
+            $sla += (float)$r['lat']; $slo += (float)$r['lon']; $n++;
+            if ($best === null || mb_strlen($r['name']) < mb_strlen($best))
+                $best = $r['name'];
+        }
+        $meta[$gk] = [mb_strtolower((string)$best), $sla / max(1, $n), $slo / max(1, $n)];
+    }
+    $keys = array_keys($grp);
+    $cnt = count($keys);
+    $par = range(0, $cnt - 1);
+    for ($i = 0; $i < $cnt; $i++) {
+        for ($j = $i + 1; $j < $cnt; $j++) {
+            $a = $meta[$keys[$i]]; $b = $meta[$keys[$j]];
+            if ($a[0] !== $b[0]) continue;
+            if (dfr_dist_m($a[1], $a[2], $b[1], $b[2]) > 300) continue;
+            $ri = $i; while ($par[$ri] !== $ri) $ri = $par[$ri];
+            $rj = $j; while ($par[$rj] !== $rj) $rj = $par[$rj];
+            if ($ri !== $rj) $par[max($ri, $rj)] = min($ri, $rj);
+        }
+    }
+    $out = [];
+    for ($i = 0; $i < $cnt; $i++) {
+        $r = $i; while ($par[$r] !== $r) $r = $par[$r];
+        $rep = $keys[$r];
+        foreach ($grp[$keys[$i]] as $row) $out[$rep][$row['nr']] = $row;
+    }
+    return $out;
 }
 
 /** stopsearch=<name>: exakte und aehnliche Treffer in EINER Antwort. */
@@ -3329,6 +3377,8 @@ function dfr_stop_search_out(DfrIdx $ix, array $q): array {
         }
         return $out;
     };
+    $exact = dfr_stop_merge($exact);   /* v0.2.24: Richtungspaare ohne parent verschmelzen */
+    $similar = dfr_stop_merge($similar);
     $ex = $mk($exact); $si = $mk($similar);
     usort($ex, fn($a, $b) => [$a[0], $a[1]] <=> [$b[0], $b[1]]);
     usort($si, fn($a, $b) => [$a[0], $a[1]] <=> [$b[0], $b[1]]);
@@ -3398,6 +3448,7 @@ function dfr_stop_near_out(DfrIdx $ix, array $q): array {
             'dist' => $d, 'walk' => dfr_walkmin($d)];
     }
     fclose($fh);
+    $members = dfr_stop_merge($members);   /* v0.2.24: Richtungspaare ohne parent verschmelzen */
     $stations = [];
     foreach ($members as $gk => $rows) {
         usort($rows, fn($a, $b) => $a['dist'] <=> $b['dist']);
@@ -3409,8 +3460,8 @@ function dfr_stop_near_out(DfrIdx $ix, array $q): array {
         'ms' => (int)round((microtime(true) - $t0) * 1000)];
 }
 
-/** stopcatalog: ganztägiger Soll-Fahrplan (heute + Folgetage) je Stop,
- *  Issue #1: 1 Request statt 14 (7 Tage x 2 Fenster). Keine Echtzeit. */
+/** stopcatalog: ganztägiger Soll-Fahrplan der GANZEN Station (alle
+ *  Bus-/Bahnsteige, Issue #1 komplett; heute + Folgetage), KEINE Echtzeit. */
 function dfr_stop_catalog_out(DfrIdx $ix, array $q): array {
     $t0 = microtime(true);
     $stopNr = null;
@@ -3438,11 +3489,97 @@ function dfr_stop_catalog_out(DfrIdx $ix, array $q): array {
         return ['ok' => false, 'code' => 'src', 'v' => DFR_V,
             'msg' => 'stopcatalog braucht den DODP-Index.'];
     }
-    $ll = dfr_stop_ll($ix, $stopNr);
-    if ($ll === null) {
+    if (dfr_stop_ll($ix, $stopNr) === null) {
         return ['ok' => false, 'code' => 'params', 'v' => DFR_V,
             'msg' => 'stopnr unbekannt.'];
     }
+    /* v0.2.24: GANZE Station statt nur des naechsten Bussteigs. Eigene Gruppe
+     * (parent bzw. stop_id) plus Namens-Zwillinge (gleicher Kleinname), die
+     * per dfr_stop_merge (Schwerpunkt <= 300 m) dazukommen. */
+    $nm0 = mb_strtolower(dfr_stop_name($ix, $stopNr));
+    $fh = @fopen($ix->dir . '/stops.tsv', 'rb');
+    if ($fh === false) {
+        return ['ok' => false, 'code' => 'nodata', 'v' => DFR_V,
+            'msg' => 'stops.tsv nicht lesbar.'];
+    }
+    $gk0 = null;                     /* Scan 1: Gruppen-Schluessel des Stop */
+    while (($ln = fgets($fh, 65536)) !== false) {
+        $t = explode("\t", rtrim($ln, "\n"));
+        if (count($t) < 6 || (int)$t[0] !== $stopNr) continue;
+        $gk0 = $t[5] !== '' ? $t[5] : $t[1];
+        break;
+    }
+    if ($gk0 === null) {
+        fclose($fh);
+        return ['ok' => false, 'code' => 'params', 'v' => DFR_V,
+            'msg' => 'stopnr unbekannt (Index geaendert?).'];
+    }
+    $own = []; $twinRows = [];       /* Scan 2: eigene Gruppe + Namens-Zwillinge */
+    while (($ln = fgets($fh, 65536)) !== false) {
+        $t = explode("\t", rtrim($ln, "\n"));
+        if (count($t) < 6) continue;
+        $gk = $t[5] !== '' ? $t[5] : $t[1];
+        if ($gk === $gk0) {
+            $own[] = ['nr' => (int)$t[0], 'name' => $t[2],
+                'lat' => (float)$t[3], 'lon' => (float)$t[4]];
+        } elseif (mb_strtolower($t[2]) === $nm0) {
+            $twinRows[$gk][] = ['nr' => (int)$t[0], 'name' => $t[2],
+                'lat' => (float)$t[3], 'lon' => (float)$t[4]];
+        }
+    }
+    rewind($fh);
+    foreach ($own as $r) {           /* Mitglieder der eigenen Gruppe VOR dem Eintrag */
+        if ($r['nr'] === $stopNr) continue;
+        $found = false;
+        foreach ($own as $r2) if ($r2['nr'] === $r['nr']) { $found = true; break; }
+    }
+    /* eigene Gruppe komplett: Scan 2 startet NACH dem Eintrag, nochmal von vorn */
+    $own2 = [];
+    while (($ln = fgets($fh, 65536)) !== false) {
+        $t = explode("\t", rtrim($ln, "\n"));
+        if (count($t) < 6) continue;
+        $gk = $t[5] !== '' ? $t[5] : $t[1];
+        if ($gk !== $gk0) continue;
+        $own2[] = ['nr' => (int)$t[0], 'name' => $t[2],
+            'lat' => (float)$t[3], 'lon' => (float)$t[4]];
+    }
+    fclose($fh);
+    $own = $own2 ? $own2 : $own;
+    $twinGks = array_keys($twinRows);
+    if ($twinGks) {                  /* Scan 3: Zwillings-Gruppen komplett */
+        $want = array_fill_keys($twinGks, true);
+        $twinRows = [];
+        $fh = @fopen($ix->dir . '/stops.tsv', 'rb');
+        if ($fh !== false) {
+            while (($ln = fgets($fh, 65536)) !== false) {
+                $t = explode("\t", rtrim($ln, "\n"));
+                if (count($t) < 6) continue;
+                $gk = $t[5] !== '' ? $t[5] : $t[1];
+                if (!isset($want[$gk])) continue;
+                $twinRows[$gk][] = ['nr' => (int)$t[0], 'name' => $t[2],
+                    'lat' => (float)$t[3], 'lon' => (float)$t[4]];
+            }
+            fclose($fh);
+        }
+    }
+    $grp = [$gk0 => $own];
+    foreach ($twinRows as $gk => $rows) $grp[$gk] = $rows;
+    $merged = dfr_stop_merge($grp);
+    $rows = null; $repGk = (string)$gk0;
+    foreach ($merged as $gk => $mrows) {
+        foreach ($mrows as $r) {
+            if ((int)$r['nr'] === $stopNr) { $rows = $mrows; $repGk = (string)$gk; break 2; }
+        }
+    }
+    if ($rows === null) $rows = $own;   /* Fehlschutz */
+    $nrs = []; $platOut = [];
+    foreach ($rows as $r) {
+        $nrs[(int)$r['nr']] = $r['name'];
+        $platOut[] = ['nr' => (int)$r['nr'], 'name' => $r['name'],
+            'lat' => round((float)$r['lat'], 5), 'lon' => round((float)$r['lon'], 5)];
+    }
+    usort($platOut, fn($a, $b) => [$a['lat'], $a['lon']] <=> [$b['lat'], $b['lon']]);
+    $st = dfr_stop_station($repGk, $rows);
     $days = (int)($q['days'] ?? 7);
     if ($days < 1) $days = 1;
     if ($days > DFR_SVC_DAYS - $ix->dayIdx) $days = DFR_SVC_DAYS - $ix->dayIdx;
@@ -3454,31 +3591,39 @@ function dfr_stop_catalog_out(DfrIdx $ix, array $q): array {
             if ($l2 !== '') $lines[$l2] = true;
         }
     }
-    $d = dfr_dprof($ix, $stopNr);
-    $cnt = ($d === null) ? 0 : (int)$d[0];
+    $dCache = [];                    /* stopNr => dprof */
     $daysOut = [];
     for ($i = 0; $i < $days; $i++) {
         $diff = $ix->dayIdx + $i;
         $day = (new DateTimeImmutable($ix->day0))
             ->add(new DateInterval('P' . $diff . 'D'))->format('Ymd');
-        $deps = [];
-        for ($j = 0; $j < $cnt; $j++) {
-            $u = unpack('vdep/Vtrip/vseq', substr($d[1], $j * 8, 8));
-            if ($u === false) break;
-            $trip = (int)$u['trip'];
-            if (!dfr_trip_active_on($ix, $trip, $diff)) continue;
-            $line = dfr_trip_label($ix, $trip);
-            if ($lines !== null && !isset($lines[strtoupper($line)])) continue;
-            $deps[] = ['line' => $line, 'dir' => dfr_trip_headsign($ix, $trip),
-                'dep' => dfr_min2hm((int)$u['dep']), 'depMin' => (int)$u['dep'],
-                'seq' => (int)$u['seq'], 'trip' => $trip];
+        $deps = []; $seen = [];
+        foreach ($nrs as $mNr => $mName) {
+            if (!isset($dCache[$mNr])) $dCache[$mNr] = dfr_dprof($ix, $mNr);
+            $d = $dCache[$mNr];
+            $cnt = ($d === null) ? 0 : (int)$d[0];
+            for ($j = 0; $j < $cnt; $j++) {
+                $u = unpack('vdep/Vtrip/vseq', substr($d[1], $j * 8, 8));
+                if ($u === false) break;
+                $trip = (int)$u['trip'];
+                $sig = $trip . '|' . $u['seq'];
+                if (isset($seen[$sig])) continue;   /* gleiche Fahrt an zwei Stegen */
+                if (!dfr_trip_active_on($ix, $trip, $diff)) continue;
+                $line = dfr_trip_label($ix, $trip);
+                if ($lines !== null && !isset($lines[strtoupper($line)])) continue;
+                $seen[$sig] = true;
+                $deps[] = ['line' => $line, 'dir' => dfr_trip_headsign($ix, $trip),
+                    'dep' => dfr_min2hm((int)$u['dep']), 'depMin' => (int)$u['dep'],
+                    'seq' => (int)$u['seq'], 'trip' => $trip,
+                    'stop_nr' => $mNr, 'stop_name' => $mName];
+            }
         }
-        usort($deps, fn($a, $b) => $a['depMin'] <=> $b['depMin']);
+        usort($deps, fn($a, $b) => [$a['depMin'], $a['stop_nr']] <=> [$b['depMin'], $b['stop_nr']]);
         $daysOut[] = ['day' => $day, 'deps' => $deps];
     }
     return ['ok' => true, 'v' => DFR_V, 'mode' => 'stopcatalog',
-        'stop' => ['nr' => $stopNr, 'name' => dfr_stop_name($ix, $stopNr),
-            'lat' => round($ll[0], 5), 'lon' => round($ll[1], 5)],
+        'stop' => ['nr' => $stopNr, 'id' => $repGk, 'name' => $st['name'],
+            'lat' => $st['lat'], 'lon' => $st['lon'], 'platforms' => $platOut],
         'days' => $daysOut, 'src' => $ix->src,
         'ms' => (int)round((microtime(true) - $t0) * 1000)];
 }
