@@ -3514,7 +3514,10 @@ function dfr_stop_catalog_out(DfrIdx $ix, array $q): array {
         return ['ok' => false, 'code' => 'params', 'v' => DFR_V,
             'msg' => 'stopnr unbekannt (Index geaendert?).'];
     }
-    $own = []; $twinRows = [];       /* Scan 2: eigene Gruppe + Namens-Zwillinge */
+    rewind($fh);                     /* Scan 2: eigene Gruppe + Namens-Zwillinge,
+                                         KOMPLETT von vorn (der Eintrag kann vor
+                                         seinen Zwillingen in der Datei stehen) */
+    $own = []; $twinRows = [];
     while (($ln = fgets($fh, 65536)) !== false) {
         $t = explode("\t", rtrim($ln, "\n"));
         if (count($t) < 6) continue;
@@ -3527,24 +3530,7 @@ function dfr_stop_catalog_out(DfrIdx $ix, array $q): array {
                 'lat' => (float)$t[3], 'lon' => (float)$t[4]];
         }
     }
-    rewind($fh);
-    foreach ($own as $r) {           /* Mitglieder der eigenen Gruppe VOR dem Eintrag */
-        if ($r['nr'] === $stopNr) continue;
-        $found = false;
-        foreach ($own as $r2) if ($r2['nr'] === $r['nr']) { $found = true; break; }
-    }
-    /* eigene Gruppe komplett: Scan 2 startet NACH dem Eintrag, nochmal von vorn */
-    $own2 = [];
-    while (($ln = fgets($fh, 65536)) !== false) {
-        $t = explode("\t", rtrim($ln, "\n"));
-        if (count($t) < 6) continue;
-        $gk = $t[5] !== '' ? $t[5] : $t[1];
-        if ($gk !== $gk0) continue;
-        $own2[] = ['nr' => (int)$t[0], 'name' => $t[2],
-            'lat' => (float)$t[3], 'lon' => (float)$t[4]];
-    }
     fclose($fh);
-    $own = $own2 ? $own2 : $own;
     $twinGks = array_keys($twinRows);
     if ($twinGks) {                  /* Scan 3: Zwillings-Gruppen komplett */
         $want = array_fill_keys($twinGks, true);
