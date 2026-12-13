@@ -3344,7 +3344,7 @@ function dfr_stop_search_out(DfrIdx $ix, array $q): array {
 }
 
 /** stopnear=lat,lon&r=m: Stationen im Radius, Plattformen komplett. */
-function dfr_stop_near_out(DfrIx $ix, array $q): array {
+function dfr_stop_near_out(DfrIdx $ix, array $q): array {
     $t0 = microtime(true);
     $limit = (int)($q['limit'] ?? 10);
     if ($limit < 1) $limit = 1;
@@ -3411,7 +3411,7 @@ function dfr_stop_near_out(DfrIx $ix, array $q): array {
 
 /** stopcatalog: ganztägiger Soll-Fahrplan (heute + Folgetage) je Stop,
  *  Issue #1: 1 Request statt 14 (7 Tage x 2 Fenster). Keine Echtzeit. */
-function dfr_stop_catalog_out(DfrIx $ix, array $q): array {
+function dfr_stop_catalog_out(DfrIdx $ix, array $q): array {
     $t0 = microtime(true);
     $stopNr = null;
     if (isset($q['stopnr']) && ctype_digit((string)$q['stopnr'])) {
