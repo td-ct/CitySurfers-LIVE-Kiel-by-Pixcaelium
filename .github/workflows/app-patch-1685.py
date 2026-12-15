@@ -7,7 +7,7 @@ rep = {"steps": [], "ok": True}
 def note(step, detail=""):
     rep["steps"].append({"step": step, "detail": detail})
 
-HINTS = {"tol": "tolMin = 25", "mono": "matched = "fallback";", "verline": "Version 1.6.84", "stand": "(Stand v1.6.84)", "gradle-code": "versionCode 212", "gradle-name": "versionName"}
+HINTS = {"tol": "tolMin = 25", "mono": 'matched = "fallback";', "verline": "Version 1.6.84", "stand": "(Stand v1.6.84)", "gradle-code": "versionCode 212", "gradle-name": "versionName"}
 
 def must(s, old, new, name):
     n = s.count(old)
@@ -16,8 +16,7 @@ def must(s, old, new, name):
         hint = HINTS.get(name, name)
         i = s.find(hint)
         ctx = s[max(0, i - 150): i + 700] if i >= 0 else "(Hint nicht gefunden: " + hint + ")"
-        note(name, "anchor count=" + str(n) + " | CTX: " + ctx.replace("
-", "\\n"))
+        note(name, "anchor count=" + str(n) + " | CTX: " + ctx.replace("\n", "\\n"))
         return s
     note(name, "applied")
     return s.replace(old, new)
@@ -38,26 +37,9 @@ try:
         "  if (tolMin == null) tolMin = 25;",
         "  if (tolMin == null) tolMin = 10;   /* v1.6.85: unterhalb typischer Takte (81er: 20 min), sonst griff der Fallback auf die Nachbarfahrt (Suedfriedhof-Fund 15.12.2026) */",
         "tol")
-    s = must(s,
-        '          matched = "fallback";
-        }
-        if (!d || !d.plannedTime) return;',
-        '          matched = "fallback";
-        }
-        if (matched === "fallback" && idxSelf > 0) {   /* v1.6.85: Monotonie-Check, keine fruehere Sollzeit als die vorige Station */
-          const pm2 = hhmmToMin(d.plannedTime);
-          let prevM = null;
-          for (let pi = idxSelf - 1; pi >= 0; pi--) {
-            const s3 = stopsArr[pi];
-            const k3 = s3.key || (s3.shortName + "|" + tripId);
-            const c3 = tripDelayCache.get(k3) || currentTrip.delay[k3];
-            const v3 = hhmmToMin((c3 && c3.plannedTime) || s3.plannedTime);
-            if (v3 != null) { prevM = v3; break; }
-          }
-          if (pm2 != null && prevM != null && circDiff(pm2, prevM) < 0) return;
-        }
-        if (!d || !d.plannedTime) return;',
-        "mono")
+    mono_old = '          matched = "fallback";\n        }\n        if (!d || !d.plannedTime) return;'
+    mono_new = '          matched = "fallback";\n        }\n        if (matched === "fallback" && idxSelf > 0) {   /* v1.6.85: Monotonie-Check, keine fruehere Sollzeit als die vorige Station */\n          const pm2 = hhmmToMin(d.plannedTime);\n          let prevM = null;\n          for (let pi = idxSelf - 1; pi >= 0; pi--) {\n            const s3 = stopsArr[pi];\n            const k3 = s3.key || (s3.shortName + "|" + tripId);\n            const c3 = tripDelayCache.get(k3) || currentTrip.delay[k3];\n            const v3 = hhmmToMin((c3 && c3.plannedTime) || s3.plannedTime);\n            if (v3 != null) { prevM = v3; break; }\n          }\n          if (pm2 != null && prevM != null && circDiff(pm2, prevM) < 0) return;\n        }\n        if (!d || !d.plannedTime) return;'
+    s = must(s, mono_old, mono_new, "mono")
     s = must(s, "Version 1.6.84 · Build: 11.12.2026", "Version 1.6.85 · Build: 15.12.2026", "verline")
     s = must(s, "(Stand v1.6.84)", "(Stand v1.6.85)", "stand")
     g = open("android/app/build.gradle", encoding="utf-8").read()
