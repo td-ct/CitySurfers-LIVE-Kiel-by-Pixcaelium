@@ -1,0 +1,43 @@
+{
+ "steps": [
+  {
+   "step": "fn-insert",
+   "detail": "applied"
+  },
+  {
+   "step": "todo",
+   "detail": "applied"
+  },
+  {
+   "step": "hook",
+   "detail": "applied"
+  },
+  {
+   "step": "verline",
+   "detail": "applied"
+  },
+  {
+   "step": "stand",
+   "detail": "applied"
+  },
+  {
+   "step": "gradle-code",
+   "detail": "applied"
+  },
+  {
+   "step": "gradle-name",
+   "detail": "applied"
+  },
+  {
+   "step": "write",
+   "detail": "index.html 1255378 -> 1260139 Zeichen"
+  },
+  {
+   "step": "node-check",
+   "detail": "1 Bloecke, 0 Fehler"
+  }
+ ],
+ "ok": true,
+ "index_bytes": 1270313,
+ "index_md5": "3a854eecc7272502bbcdd464f8c32f02"
+}
