@@ -1,0 +1,39 @@
+{
+ "steps": [
+  {
+   "step": "tol",
+   "detail": "applied"
+  },
+  {
+   "step": "mono",
+   "detail": "applied"
+  },
+  {
+   "step": "verline",
+   "detail": "applied"
+  },
+  {
+   "step": "stand",
+   "detail": "applied"
+  },
+  {
+   "step": "gradle-code",
+   "detail": "applied"
+  },
+  {
+   "step": "gradle-name",
+   "detail": "applied"
+  },
+  {
+   "step": "write",
+   "detail": "index.html 1254576 -> 1255378 Zeichen"
+  },
+  {
+   "step": "node-check",
+   "detail": "1 Bloecke, 0 Fehler"
+  }
+ ],
+ "ok": true,
+ "index_bytes": 1265548,
+ "index_md5": "1cdffea2606fed85c49ecf998fb53fc0"
+}
