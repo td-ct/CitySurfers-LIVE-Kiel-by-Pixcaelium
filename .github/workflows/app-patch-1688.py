@@ -8,7 +8,7 @@ FN = "function routeWalkDedupe(cons) {   // v1.6.88: reine Fuss-/Modus-Verbindun
 def note(step, detail=""):
     rep["steps"].append({"step": step, "detail": detail})
 
-HINTS = {"fn-insert": "function drouteQuery(dc, ac, t) {", "search": "return routeApplySort(out);", "more": "const fresh = cons.filter(c => !sigs.has(routeSig(c)));", "verline": "Version 1.6.87", "stand": "(Stand v1.6.87)", "gradle-code": "versionCode 215", "gradle-name": "versionName"}
+HINTS = {"fn-insert": "function drouteQuery(dc, ac, t) {", "search": "routeStartTrim(out);", "more": "routeMoreCons", "verline": "Version 1.6.87", "stand": "(Stand v1.6.87)", "gradle-code": "versionCode 215", "gradle-name": "versionName"}
 
 def must(s, old, new, name):
     n = s.count(old)
@@ -35,8 +35,8 @@ try:
     s = open("index.html", encoding="utf-8").read()
     orig_len = len(s)
     s = must(s, "function drouteQuery(dc, ac, t) {", FN + "function drouteQuery(dc, ac, t) {", "fn-insert")
-    s = must(s, "  return routeApplySort(out);", "  return routeApplySort(routeWalkDedupe(out));   // v1.6.88: nur ein reiner Fussweg je Suche", "search")
-    s = must(s, "  const fresh = cons.filter(c => !sigs.has(routeSig(c)));",
+    s = must(s, "  out = await routeStartTrim(out);   // v1.6.72: bester Einstieg derselben ersten Fahrt (in place, keine Zweitkarte)\n  return routeApplySort(out);", "  out = await routeStartTrim(out);   // v1.6.72: bester Einstieg derselben ersten Fahrt (in place, keine Zweitkarte)\n  return routeApplySort(routeWalkDedupe(out));   // v1.6.88: nur ein reiner Fussweg je Suche", "search")
+    note("more-dump", "CTX: " + s[s.find("routeMoreCons"):s.find("routeMoreCons")+1400].replace("\n", "\\n"))
              "  cons = routeWalkDedupe(old.concat(cons));   // v1.6.88: spaetere reine Fusswege verwerfen, der frueheste steht schon\n  const fresh = cons.filter(c => !sigs.has(routeSig(c)));", "more")
     s = must(s, "Version 1.6.87 · Build: 16.12.2026", "Version 1.6.88 · Build: 17.12.2026", "verline")
     s = must(s, "(Stand v1.6.87)", "(Stand v1.6.88)", "stand")
