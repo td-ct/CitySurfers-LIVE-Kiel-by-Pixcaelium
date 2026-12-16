@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 /**
- * delfirouting.php - v0.2.25
+ * delfirouting.php - v0.2.26
  * Eigenes deutschlandweites OEPNV-Routing (Tuer zu Tuer) aus DELFI-Fahrplandaten.
  * Primaerquelle ist das DODP-Gesamtdeutschland-Zip (opendata-oepnv.de,
  * Soll-Daten bis ca. 31.3.2027, einmaliger Vollbau mit 128-Tage-Bitmasken je
@@ -11,6 +11,19 @@ declare(strict_types=1);
  * Zubringer-/Ziellaeufe OSRM-geroutet (FOSSGIS, Fallback Luftlinie 1,3x mit
  * 5 km/h), Modi &vm=walk|bike|ebike|scoot (17/22/18 km/h, +2 min Handhabung).
  *
+ * v0.2.26 Betriebstag-Uebergang nach Mitternacht (17.12.2026, Timo-Fund
+ *   live 00:30 Suchsdorf -> An der Au): Kurz nach Mitternacht enthaelt der
+ *   HEUTIGE Index die noch laufenden Nachtbusse nicht (sie gehoeren zum
+ *   VORIGEN Betriebstag, Abfahrten ab 24:00 in dessen Tagesminuten), und die
+ *   Morgentripper sind ausserhalb des Abfahrtsfensters - die Antwort bestand
+ *   nur aus dem Fussweg, Blättern lieferte Fusswege im Minutentakt. Fix:
+ *   Queries mit dep < 05:00 starten einen ZWEITEN Wellenlauf auf gestern
+ *   (dayIdx-1, dep+1440, nur fuer diesen Aufruf), alle Zeiten >= 24:00
+ *   werden danach um 1440 auf heute zurueckgemappt (dep/arr der Conns, Legs
+ *   und Stops). Beide Pässe werden dedupliziert (Transit-Signatur; Fussweg
+ *   dep/arr) und nach Ankunft sortiert. Echtzeit: exakter Pool-Join laeuft
+ *   (delays je TripNr), nur die Stop-Zeitfenster-Heuristik kann Nacht-Beine
+ *   verfehlen (Fallback-Pfad). Keine Aenderung ausserhalb dep<05:00.
  * v0.2.25 Fussweg-Dedupe (16.12.2026, Timo-Fund live Suchsdorf -> An der Au,
  *   23:48): Nachts erzeugt die Wellen-Engine in JEDE Welle eine reine
  *   Fussweg-Verbindung (Start -> Ziel), die Antwort bestand aus 1x Nachtbus
@@ -395,7 +408,7 @@ declare(strict_types=1);
  * PHP pack:route N/V/n/v/P/g == Python struct '>I'/'<I'/'<H'/'<Q'/'<f'.
  */
 
-const DFR_V          = 'delfirouting 0.2.25';
+const DFR_V          = 'delfirouting 0.2.26';
 const DFR_TT_URL     = '';            /* DODP opendata-oepnv.de-Link (spaeter) */
 const DFR_RT_URL     = 'https://realtime.gtfs.de/realtime-free.pb';
 const DFR_DODP_FRESH = 1814400;       /* DODP-Zip zaehlt 21 Tage als frisch */
@@ -3226,7 +3239,9 @@ function dfr_query_run(array $q): void {
                                           int-Parameter verlangte strict_types einen
                                           int-Cast (TypeError-Fix der Query-500er) */
     $ms = (int)round((microtime(true) - $t0) * 1000);
-    if (isset($res['err'])) {
+    /* v0.2.26: Nacht-Case, siehe Changelog */
+    $nightCase = $depMin < 300 && $ix->src === 'dodp' && $ix->dayIdx >= 1;
+    if (isset($res['err']) && !($res['err'] === 'noconns' && $nightCase)) {
         $msg = $res['err'] === 'noaccess'
             ? 'Keine OEPNV-Haltestellen im Zubringerbereich von Start und/oder Ziel.'
             : ($res['err'] === 'timeout'
@@ -3238,7 +3253,58 @@ function dfr_query_run(array $q): void {
         else dfr_out(['ok' => false, 'code' => $res['err'],
             'day' => $ix->day, 'ms' => $ms, 'msg' => $msg]);
     }
-    $conns = $res['conns'];
+    $conns = isset($res['err']) ? [] : $res['conns'];
+    if ($nightCase) {   /* Pass A: noch laufende Nachtbusse des VORIGEN Betriebstags */
+        $dbgA = [];
+        $dayIx0 = $ix->dayIdx;
+        $ix->dayIdx = $dayIx0 - 1;          /* nur fuer diesen Wellenlauf */
+        $resA = dfr_route($ix, $fLa, $fLo, $tLa, $tLo, $depMin + 1440, $walk, $limit,
+            $delays, (int)($t0 + DFR_TIMEOUT_S), $vm, false, $dbgA);
+        $ix->dayIdx = $dayIx0;
+        if (!isset($resA['err'])) {
+            $hmShift = function (string $hm): string {
+                $m2 = dfr_hm2min($hm);
+                if ($m2 === null || $m2 < 1440) return $hm;
+                return dfr_min2hm($m2 - 1440);
+            };
+            foreach ($resA['conns'] as $cA) {
+                $cA['dep'] = $hmShift((string)$cA['dep']);
+                $cA['arr'] = $hmShift((string)$cA['arr']);
+                foreach (($cA['legs'] ?? []) as $li => $lg) {
+                    if (($lg['k'] ?? '') !== 'jny') continue;
+                    $cA['legs'][$li]['dep'] = $hmShift((string)$lg['dep']);
+                    $cA['legs'][$li]['arr'] = $hmShift((string)$lg['arr']);
+                    foreach (($lg['stops'] ?? []) as $si => $sst) {
+                        $cA['legs'][$li]['stops'][$si]['dep'] = $hmShift((string)$sst['dep']);
+                        $cA['legs'][$li]['stops'][$si]['arr'] = $hmShift((string)$sst['arr']);
+                    }
+                }
+                $conns[] = $cA;
+            }
+        }
+        if (!$conns) {
+            dfr_out(['ok' => false, 'code' => $res['err'] ?? 'noconns',
+                'day' => $ix->day, 'ms' => $ms, 'msg' => 'Keine Verbindung gefunden.']);
+        }
+    }
+    /* v0.2.26: Dedupe ueber beide Pässe (Transit-Signatur; Fussweg dep/arr) */
+    $sigSeen = []; $walkSeen = [];
+    $conns = array_values(array_filter($conns, function ($c) use (&$sigSeen, &$walkSeen) {
+        $sg = []; $hasJ = false;
+        foreach (($c['legs'] ?? []) as $lg)
+            if (($lg['k'] ?? '') === 'jny') { $hasJ = true; $sg[] = 'j' . $lg['tid'] . '@' . $lg['dep']; }
+        if ($hasJ) {
+            $k2 = implode('|', $sg);
+            if (isset($sigSeen[$k2])) return false;
+            $sigSeen[$k2] = 1;
+            return true;
+        }
+        $k2 = ($c['dep'] ?? '') . '>' . ($c['arr'] ?? '');
+        if (isset($walkSeen[$k2])) return false;
+        $walkSeen[$k2] = 1;
+        return true;
+    }));
+    usort($conns, fn($a, $b) => (dfr_hm2min((string)$a['arr']) ?? 0) <=> (dfr_hm2min((string)$b['arr']) ?? 0));
     /* v0.2.13: Heuristik-Stufe des Katalogs NACH der Welle (Anzeige-Ebene):
        Legs mit tid, aber ohne exakten Pool-Join, bekommen die Verspaetung
        aus dem stop_id-/Zeitfenster-Katalog nachgetragen. */
