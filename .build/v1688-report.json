@@ -6,11 +6,15 @@
   },
   {
    "step": "search",
-   "detail": "anchor count=3 | CTX: uf demselben Verbindungsmodell\\n  out = await routeStartTrim(out);   // v1.6.72: bester Einstieg derselben ersten Fahrt (in place, keine Zweitkarte)\\n  return routeApplySort(out);\\n}\\nasync function routeStationLid(sel, resolved, which) {   // Bahnhofs-Fallback: NAH.SH kennt Bahnhöfe deutschlandweit\\n  if (resolved && resolved.locType === \"S\" && resolved.lid)\\n    return { lid: resolved.lid, name: resolved.name || (sel && sel.name) || which };\\n  const c = (sel && sel.lat != null && sel.lon != null) ? { lat: sel.lat, lon: sel.lon } : null;\\n  if (c) {   // v1.6.15 (Timo-Befund, Screenshot 2): LocMatch mit dem ADRESSTEXT suchte sich\\n    // zufaellige Treffer heraus (UKSH -> \"Kiel Kieler Straße\", 1,8 km weg), darum\\n    // jetzt LocGeoPos um die KOORDINATE: reine Stationen im 6-km-Ring, nur echte\\n    // Schienen-Standorte (HAFAS pCls-Bitmaske: Bit 3"
+   "detail": "applied"
   },
   {
-   "step": "more",
-   "detail": "anchor count=0 | CTX: (Hint nicht gefunden: const fresh = cons.filter(c => !sigs.has(routeSig(c)));)"
+   "step": "more-dump",
+   "detail": "CTX: routeMoreCons(dir) {   // v1.4.8 \"＋ Weitere\"; v1.6.21: dir=+1 spaetere, dir=-1 fruehere (◀ Frühere) Verbindungen\\n  dir = dir >= 0 ? 1 : -1;\\n  if (routeLoading || !routeCons.length) return;\\n  let boundMs = null;\\n  for (const c of routeCons) {\\n    if (c && c.direct) continue;   // Direktweg startet „jetzt“, blättert die OEPNV-Ergebnisse nicht weiter\\n    const v = c && (c.depAbsMsP != null ? c.depAbsMsP : (c.depAbsMs != null ? c.depAbsMs : null));\\n    if (v == null) continue;\\n    if (boundMs == null || (dir > 0 ? v > boundMs : v < boundMs)) boundMs = v;\\n  }\\n  const savedTime = routeSel.time;\\n  if (boundMs == null) return;   // ohne Zeitangabe kann nicht geblaettert werden\\n  const dOld = routeCons.filter(c => c && c.direct);   // v1.6.12: Direktweg-Karte bleibt oben stehen\\n  const old = routeCons.filter(c => !c || !c.direct);\\n  const sigs = new Set(old.map(routeSig));\\n  const mySeq = ++routeSearchSeq;\\n  const rtRef = routeActiveTab >= 0 ? routeTabs[routeActiveTab] : null;\\n  if (rtRef) rtRef.searching = mySeq;\\n  routeLoading = true;\\n  renderRoutePanel();\\n  const fmtMs = ms => { const d = new Date(ms), p2 = n => String(n).padStart(2, \"0\");\\n    return d.getFullYear() + \"-\" + p2(d.getMonth() + 1) + \"-\" + p2(d.getDate()) +\\n      \"T\" + p2(d.getHours()) + \":\" + p2(d.getMinutes()); };\\n  const valOf = c => c && (c.depAbsMsP != null ? c.depAbsMsP : (c.depAbsMs != null ? c.depAbsMs : null));\\n  let cons = [], errMsg = null;\\n  const search = async () => {   // v1.6.74: eine Suchrunde ab route"
+  },
+  {
+   "step": "more-probe",
+   "detail": "Blaettern-Struktur geaendert, Anpassung noetig"
   },
   {
    "step": "verline",
@@ -29,5 +33,6 @@
    "detail": "applied"
   }
  ],
- "ok": false
+ "ok": false,
+ "ts": 1797464437.2460468
 }
