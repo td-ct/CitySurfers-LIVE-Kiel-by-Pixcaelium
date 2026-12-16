@@ -1,14 +1,15 @@
 import os
+import time
 import json, re, subprocess, sys, hashlib
 
 os.makedirs(".build", exist_ok=True)
-rep = {"steps": [], "ok": True}
+rep = {"steps": [], "ok": True, "ts": time.time()}
 FN = "function routeWalkDedupe(cons) {   // v1.6.88: reine Fuss-/Modus-Verbindungen nur die FRUEHESTE behalten\n  // Der Server liefert je Anfrage EINE reine Fussweg-Verbindung (Start -> Ziel);\n  // Blaettern (\"+ Weitere\") haengt sonst mit jeder Seite einen neuen Fussweg an.\n  let best = null;\n  for (const c of (cons || [])) {\n    if (!c || !c.secs || c.secs.some(s => s.kind === \"jny\")) continue;\n    const v = c.depAbsMs != null ? c.depAbsMs : -Infinity;\n    if (best === null || (best[0] === -Infinity && v !== -Infinity) ||\n        (v !== -Infinity && best[0] !== -Infinity && v < best[0])) best = [v, c];\n  }\n  if (best === null) return cons;\n  return (cons || []).filter(c => c === best[1] || !c || !c.secs || c.secs.some(s => s.kind === \"jny\"));\n}\n"
 
 def note(step, detail=""):
     rep["steps"].append({"step": step, "detail": detail})
 
-HINTS = {"fn-insert": "function drouteQuery(dc, ac, t) {", "search": "routeStartTrim(out);", "more": "routeMoreCons", "verline": "Version 1.6.87", "stand": "(Stand v1.6.87)", "gradle-code": "versionCode 215", "gradle-name": "versionName"}
+HINTS = {"fn-insert": "function drouteQuery(dc, ac, t) {", "search": "Verbindung ueber delfirouting, "more": "routeMoreCons", "verline": "Version 1.6.87", "stand": "(Stand v1.6.87)", "gradle-code": "versionCode 215", "gradle-name": "versionName"}
 
 def must(s, old, new, name):
     n = s.count(old)
@@ -35,7 +36,7 @@ try:
     s = open("index.html", encoding="utf-8").read()
     orig_len = len(s)
     s = must(s, "function drouteQuery(dc, ac, t) {", FN + "function drouteQuery(dc, ac, t) {", "fn-insert")
-    s = must(s, "  out = await routeStartTrim(out);   // v1.6.72: bester Einstieg derselben ersten Fahrt (in place, keine Zweitkarte)\n  return routeApplySort(out);", "  out = await routeStartTrim(out);   // v1.6.72: bester Einstieg derselben ersten Fahrt (in place, keine Zweitkarte)\n  return routeApplySort(routeWalkDedupe(out));   // v1.6.88: nur ein reiner Fussweg je Suche", "search")
+    s = must(s, "\", \" + (j.ms != null ? j.ms + \" ms\" : \"?\") + \").\");\\n  out = await routeStartTrim(out);   // v1.6.72: bester Einstieg derselben ersten Fahrt (in place, keine Zweitkarte)\\n  return routeApplySort(out);", "\", \" + (j.ms != null ? j.ms + \" ms\" : \"?\") + \").\");\\n  out = await routeStartTrim(out);   // v1.6.72: bester Einstieg derselben ersten Fahrt (in place, keine Zweitkarte)\\n  return routeApplySort(routeWalkDedupe(out));   // v1.6.88: nur ein reiner Fussweg je Suche", "search")
     note("more-dump", "CTX: " + s[s.find("routeMoreCons"):s.find("routeMoreCons")+1400].replace("\n", "\\n"))
              "  cons = routeWalkDedupe(old.concat(cons));   // v1.6.88: spaetere reine Fusswege verwerfen, der frueheste steht schon\n  const fresh = cons.filter(c => !sigs.has(routeSig(c)));", "more")
     s = must(s, "Version 1.6.87 · Build: 16.12.2026", "Version 1.6.88 · Build: 17.12.2026", "verline")
