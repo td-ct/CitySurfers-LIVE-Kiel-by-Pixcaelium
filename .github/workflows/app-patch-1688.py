@@ -11,7 +11,7 @@ SNEW = "  out = await routeStartTrim(out);   // v1.6.72: bester Einstieg derselb
 def note(step, detail=""):
     rep["steps"].append({"step": step, "detail": detail})
 
-HINTS = {"fn-insert": "function drouteQuery(dc, ac, t) {", "search": "routeStationLid", "more": "routeMoreCons", "verline": "Version 1.6.87", "stand": "(Stand v1.6.87)", "gradle-code": "versionCode 215", "gradle-name": "versionName"}
+HINTS = {"fn-insert": "function drouteQuery(dc, ac, t) {", "search": "routeStationLid", "more-a": "const fresh = []", "more-b": "c.rtNew = true", "verline": "Version 1.6.87", "stand": "(Stand v1.6.87)", "gradle-code": "versionCode 215", "gradle-name": "versionName"}
 
 def must(s, old, new, name):
     n = s.count(old)
@@ -42,13 +42,8 @@ try:
     # v1.6.88 Blaettern-Stelle: Kontext einsammeln (v1.6.20-Text stimmt nicht mehr)
     mi = s.find("routeMoreCons")
     note("more-dump", "CTX: " + s[mi:mi+1500].replace("\n", "\\n") if mi >= 0 else "routeMoreCons nicht gefunden")
-    si = s.find("const search = async", mi) if mi >= 0 else -1
-    if si < 0:
-        rep["ok"] = False
-        note("more-dump2", "const search = async nicht gefunden")
-    else:
-        note("more-dump2", "CTX2: " + s[si:si+3200].replace("\n", "\\n"))
-        rep["ok"] = False   # Diagnose-Runde, nichts committen
+    s = must(s, "  const fresh = [];   // v1.6.21: neue Treffer bekommen rtNew (leichte Farb-Hinterlegung) und sortieren sich sofort ein", "  const fresh = [];   // v1.6.21: neue Treffer bekommen rtNew (leichte Farb-Hinterlegung) und sortieren sich sofort ein\n  const oldWalk = old.some(c => c && c.secs && !c.secs.some(s => s.kind === \"jny\"));   // v1.6.88: es steht schon ein reiner Fussweg in der Liste", "more-a")
+    s = must(s, "      c.rtNew = true; sigs.add(routeSig(c)); fresh.push(c);", "      if (!c.direct && c.secs && !c.secs.some(s2 => s2.kind === \"jny\") &&\n          (oldWalk || fresh.some(f2 => f2.secs && !f2.secs.some(s3 => s3.kind === \"jny\")))) continue;   // v1.6.88: nur der erste reine Fussweg\n      c.rtNew = true; sigs.add(routeSig(c)); fresh.push(c);", "more-b")
     s = must(s, "Version 1.6.87 · Build: 16.12.2026", "Version 1.6.88 · Build: 17.12.2026", "verline")
     s = must(s, "(Stand v1.6.87)", "(Stand v1.6.88)", "stand")
     g = open("android/app/build.gradle", encoding="utf-8").read()
