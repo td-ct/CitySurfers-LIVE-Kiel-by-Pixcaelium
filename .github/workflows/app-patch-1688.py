@@ -42,14 +42,13 @@ try:
     # v1.6.88 Blaettern-Stelle: Kontext einsammeln (v1.6.20-Text stimmt nicht mehr)
     mi = s.find("routeMoreCons")
     note("more-dump", "CTX: " + s[mi:mi+1500].replace("\n", "\\n") if mi >= 0 else "routeMoreCons nicht gefunden")
-    if mi < 0:
+    si = s.find("const search = async", mi) if mi >= 0 else -1
+    if si < 0:
         rep["ok"] = False
+        note("more-dump2", "const search = async nicht gefunden")
     else:
-        # Probe: Anker fuer Iteration 6 muss mindestens routeApplySort im Merge enthalten
-        seg = s[mi:mi+1500]
-        if "dOld.concat(old).concat(fresh)" not in seg or "const fresh =" not in seg:
-            rep["ok"] = False
-            note("more-probe", "Blaettern-Struktur geaendert, Anpassung noetig")
+        note("more-dump2", "CTX2: " + s[si:si+3200].replace("\n", "\\n"))
+        rep["ok"] = False   # Diagnose-Runde, nichts committen
     s = must(s, "Version 1.6.87 · Build: 16.12.2026", "Version 1.6.88 · Build: 17.12.2026", "verline")
     s = must(s, "(Stand v1.6.87)", "(Stand v1.6.88)", "stand")
     g = open("android/app/build.gradle", encoding="utf-8").read()
