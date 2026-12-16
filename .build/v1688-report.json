@@ -13,8 +13,12 @@
    "detail": "CTX: routeMoreCons(dir) {   // v1.4.8 \"＋ Weitere\"; v1.6.21: dir=+1 spaetere, dir=-1 fruehere (◀ Frühere) Verbindungen\\n  dir = dir >= 0 ? 1 : -1;\\n  if (routeLoading || !routeCons.length) return;\\n  let boundMs = null;\\n  for (const c of routeCons) {\\n    if (c && c.direct) continue;   // Direktweg startet „jetzt“, blättert die OEPNV-Ergebnisse nicht weiter\\n    const v = c && (c.depAbsMsP != null ? c.depAbsMsP : (c.depAbsMs != null ? c.depAbsMs : null));\\n    if (v == null) continue;\\n    if (boundMs == null || (dir > 0 ? v > boundMs : v < boundMs)) boundMs = v;\\n  }\\n  const savedTime = routeSel.time;\\n  if (boundMs == null) return;   // ohne Zeitangabe kann nicht geblaettert werden\\n  const dOld = routeCons.filter(c => c && c.direct);   // v1.6.12: Direktweg-Karte bleibt oben stehen\\n  const old = routeCons.filter(c => !c || !c.direct);\\n  const sigs = new Set(old.map(routeSig));\\n  const mySeq = ++routeSearchSeq;\\n  const rtRef = routeActiveTab >= 0 ? routeTabs[routeActiveTab] : null;\\n  if (rtRef) rtRef.searching = mySeq;\\n  routeLoading = true;\\n  renderRoutePanel();\\n  const fmtMs = ms => { const d = new Date(ms), p2 = n => String(n).padStart(2, \"0\");\\n    return d.getFullYear() + \"-\" + p2(d.getMonth() + 1) + \"-\" + p2(d.getDate()) +\\n      \"T\" + p2(d.getHours()) + \":\" + p2(d.getMinutes()); };\\n  const valOf = c => c && (c.depAbsMsP != null ? c.depAbsMsP : (c.depAbsMs != null ? c.depAbsMs : null));\\n  let cons = [], errMsg = null;\\n  const search = async () => {   // v1.6.74: eine Suchrunde ab route"
   },
   {
-   "step": "more-dump2",
-   "detail": "CTX2: const search = async () => {   // v1.6.74: eine Suchrunde ab routeSel.time durch die gemeinsame Pipeline\\n    try { cons = routeAwayGoalDrop(routeMobFeetTrim(routeMobWalkUpgrade(routeZubringerFix((await routeTripSearch()) || [],\\n      routeCoordsOf(routeSel.start), routeCoordsOf(routeSel.dest)))), routeCoordsOf(routeSel.dest)); }   // v1.6.4 wie routeRunSearch (+ v1.6.19 Beine im Modus, + v1.6.25 Fuss-Ruecktrim, + v1.6.24 Ziel-Entfernungs-Filter)\\n    catch (e) { errMsg = String(e && e.message || e); cons = []; }\\n  };\\n  const fresh = [];   // v1.6.21: neue Treffer bekommen rtNew (leichte Farb-Hinterlegung) und sortieren sich sofort ein\\n  const collect = () => {   // v1.6.74: Fruehere nur Treffer VOR dem fruehesten vorhandenen (keine Tagesanfangs-Reste)\\n    for (const c of cons) {\\n      if (!c || c.direct || sigs.has(routeSig(c))) continue;\\n      const v = valOf(c);\\n      if (dir < 0 && (v == null || v >= boundMs)) continue;   // Spaeteres/Ohne-Zeit zaehlt beim Rueckwaerts-Paging nicht\\n      c.rtNew = true; sigs.add(routeSig(c)); fresh.push(c);\\n    }\\n  };\\n  let jumped = dir > 0 ? 1 : routePastJumpMin;   // v1.6.74: Fruehere springt rueckwaerts um den gemessenen Sprung, Spätere wie bisher 1 min\\n  routeSel.time = fmtMs(boundMs + dir * jumped * 60000);\\n  await search();\\n  if (rtRef && rtRef.searching !== mySeq) { routeLoading = false; routeSel.time = savedTime; return; }   // inzwischen von einer neuen Suche ueberholt\\n  collect();\\n  if (dir < 0 && !fresh.length && !errMsg) {   // v1.6.74: Luecke (z. B. nachts): Sprung schrittweise vergroessern und erneut suchen\\n    while (jumped < ROUTE_PAST_JUMP_MAX_MIN && !fresh.length && !errMsg) {\\n      jumped = Math.min(jumped * 2, ROUTE_PAST_JUMP_MAX_MIN);\\n      routeSel.time = fmtMs(boundMs - jumped * 60000);\\n      await search();\\n      if (rtRef && rtRef.searching !== mySeq) { routeLoading = false; routeSel.time = savedTime; return; }\\n      collect();\\n    }\\n  }\\n  routeSel.time = savedTime;\\n  if (rtRef && rtRef.searching !== mySeq) { routeLoading = false; return; }   // inzwischen von einer neuen Suche ueberholt\\n  if (dir < 0 && fresh.length > ROUTE_PAST_BATCH) {   // v1.6.74: nur die dem Jetzt naechsten ROUTE_PAST_BATCH davor, der Rest beim naechsten Klick\\n    fresh.sort((a, b) => valOf(b) - valOf(a));\\n    fresh.length = ROUTE_PAST_BATCH;\\n  }\\n  if (dir < 0) {   // v1.6.74: Rueckwaerts-Sprung fuer den naechsten Klick nachmessen (5er-Spanne + 25 % Puffer)\\n    if (fresh.length) {\\n      let minV = null; for (const c of fresh) { const v = valOf(c); if (v != null && (minV == null || v < minV)) minV = v; }\\n      const spanMin = minV != null ? Math.ceil((boundMs - minV) / 60000) : jumped;\\n      routePastJumpMin = Math.max(10, Math.min(ROUTE_PAST_JUMP_MAX_MIN, Math.round(spanMin * 1.25)));\\n    } else routePastJumpMin = Math.min(ROUTE_PAST_JUMP_MAX_MIN, Math.max(10, jumped) * 2);\\n  }\\n  if (errMsg) setLocNote((dir > 0 ? \"Weitere\" : \"Frühere\") + \" Verbindungen fehlgeschlagen: \" + errMsg);\\n  else if (!fresh.length) setLocNote(dir > 0 ?\\n    \"Keine weiteren Verbindungen gefunden (Ende des Fahrplans erreicht).\" :\\n    \"Keine früheren Verbindungen gefunden (Anfang des Fahrplans erreicht).\");\\n  const merged = routeApplySort(d"
+   "step": "more-a",
+   "detail": "applied"
+  },
+  {
+   "step": "more-b",
+   "detail": "applied"
   },
   {
    "step": "verline",
@@ -31,8 +35,18 @@
   {
    "step": "gradle-name",
    "detail": "applied"
+  },
+  {
+   "step": "write",
+   "detail": "index.html 1260792 -> 1261969 Zeichen"
+  },
+  {
+   "step": "node-check",
+   "detail": "1 Bloecke, 0 Fehler"
   }
  ],
- "ok": false,
- "ts": 1797464509.449812
+ "ok": true,
+ "ts": 1797464601.9926076,
+ "index_bytes": 1272143,
+ "index_md5": "ef56e0899e682a849ab600a740eb5a18"
 }
