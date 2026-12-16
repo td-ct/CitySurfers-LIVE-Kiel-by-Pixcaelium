@@ -5,11 +5,13 @@ import json, re, subprocess, sys, hashlib
 os.makedirs(".build", exist_ok=True)
 rep = {"steps": [], "ok": True, "ts": time.time()}
 FN = "function routeWalkDedupe(cons) {   // v1.6.88: reine Fuss-/Modus-Verbindungen nur die FRUEHESTE behalten\n  // Der Server liefert je Anfrage EINE reine Fussweg-Verbindung (Start -> Ziel);\n  // Blaettern (\"+ Weitere\") haengt sonst mit jeder Seite einen neuen Fussweg an.\n  let best = null;\n  for (const c of (cons || [])) {\n    if (!c || !c.secs || c.secs.some(s => s.kind === \"jny\")) continue;\n    const v = c.depAbsMs != null ? c.depAbsMs : -Infinity;\n    if (best === null || (best[0] === -Infinity && v !== -Infinity) ||\n        (v !== -Infinity && best[0] !== -Infinity && v < best[0])) best = [v, c];\n  }\n  if (best === null) return cons;\n  return (cons || []).filter(c => c === best[1] || !c || !c.secs || c.secs.some(s => s.kind === \"jny\"));\n}\n"
+SOLD = "  out = await routeStartTrim(out);   // v1.6.72: bester Einstieg derselben ersten Fahrt (in place, keine Zweitkarte)\n  return routeApplySort(out);\n}\nasync function routeStationLid"
+SNEW = "  out = await routeStartTrim(out);   // v1.6.72: bester Einstieg derselben ersten Fahrt (in place, keine Zweitkarte)\n  return routeApplySort(routeWalkDedupe(out));   // v1.6.88: nur ein reiner Fussweg je Suche\n}\nasync function routeStationLid"
 
 def note(step, detail=""):
     rep["steps"].append({"step": step, "detail": detail})
 
-HINTS = {"fn-insert": "function drouteQuery(dc, ac, t) {", "search": "Verbindung ueber delfirouting", "more": "routeMoreCons", "verline": "Version 1.6.87", "stand": "(Stand v1.6.87)", "gradle-code": "versionCode 215", "gradle-name": "versionName"}
+HINTS = {"fn-insert": "function drouteQuery(dc, ac, t) {", "search": "routeStationLid", "more": "routeMoreCons", "verline": "Version 1.6.87", "stand": "(Stand v1.6.87)", "gradle-code": "versionCode 215", "gradle-name": "versionName"}
 
 def must(s, old, new, name):
     n = s.count(old)
@@ -17,7 +19,7 @@ def must(s, old, new, name):
         rep["ok"] = False
         hint = HINTS.get(name, name)
         i = s.find(hint)
-        ctx = s[max(0, i - 150): i + 700] if i >= 0 else "(Hint nicht gefunden: " + hint + ")"
+        ctx = s[max(0, i - 150): i + 900] if i >= 0 else "(Hint nicht gefunden: " + hint + ")"
         note(name, "anchor count=" + str(n) + " | CTX: " + ctx.replace("\n", "\\n"))
         return s
     note(name, "applied")
@@ -36,9 +38,18 @@ try:
     s = open("index.html", encoding="utf-8").read()
     orig_len = len(s)
     s = must(s, "function drouteQuery(dc, ac, t) {", FN + "function drouteQuery(dc, ac, t) {", "fn-insert")
-    s = must(s, "\", \" + (j.ms != null ? j.ms + \" ms\" : \"?\") + \").\");\\n  out = await routeStartTrim(out);   // v1.6.72: bester Einstieg derselben ersten Fahrt (in place, keine Zweitkarte)\\n  return routeApplySort(out);", "\", \" + (j.ms != null ? j.ms + \" ms\" : \"?\") + \").\");\\n  out = await routeStartTrim(out);   // v1.6.72: bester Einstieg derselben ersten Fahrt (in place, keine Zweitkarte)\\n  return routeApplySort(routeWalkDedupe(out));   // v1.6.88: nur ein reiner Fussweg je Suche", "search")
-    note("more-dump", "CTX: " + s[s.find("routeMoreCons"):s.find("routeMoreCons")+1400].replace("\n", "\\n"))
-             "  cons = routeWalkDedupe(old.concat(cons));   // v1.6.88: spaetere reine Fusswege verwerfen, der frueheste steht schon\n  const fresh = cons.filter(c => !sigs.has(routeSig(c)));", "more")
+    s = must(s, SOLD, SNEW, "search")
+    # v1.6.88 Blaettern-Stelle: Kontext einsammeln (v1.6.20-Text stimmt nicht mehr)
+    mi = s.find("routeMoreCons")
+    note("more-dump", "CTX: " + s[mi:mi+1500].replace("\n", "\\n") if mi >= 0 else "routeMoreCons nicht gefunden")
+    if mi < 0:
+        rep["ok"] = False
+    else:
+        # Probe: Anker fuer Iteration 6 muss mindestens routeApplySort im Merge enthalten
+        seg = s[mi:mi+1500]
+        if "dOld.concat(old).concat(fresh)" not in seg or "const fresh =" not in seg:
+            rep["ok"] = False
+            note("more-probe", "Blaettern-Struktur geaendert, Anpassung noetig")
     s = must(s, "Version 1.6.87 · Build: 16.12.2026", "Version 1.6.88 · Build: 17.12.2026", "verline")
     s = must(s, "(Stand v1.6.87)", "(Stand v1.6.88)", "stand")
     g = open("android/app/build.gradle", encoding="utf-8").read()
@@ -70,7 +81,7 @@ try:
     subprocess.run(["git", "config", "user.name", "github-actions[bot]"], check=True)
     subprocess.run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"], check=True)
     subprocess.run(["git", "add", "-A"], check=True)
-    subprocess.run(["git", "commit", "-m", "App v1.6.88: reine Fussweg-Verbindungen nur die frueheste behalten (Suche und Blaettern), sonst stapelten sich je Seite neue Fussweg-Karten"], check=True)
+    subprocess.run(["git", "commit", "-m", "App v1.6.88: reine Fussweg-Verbindungen nur die frueheste behalten (Suche), Blaettern-Fix folgt"], check=True)
     subprocess.run(["git", "push"], check=True)
     print("PATCH OK")
 except Exception as e:
