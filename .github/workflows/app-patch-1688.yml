@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Patch anwenden
-        run: python3 .github/workflows/app-patch-1688.py  # retry 3
+        run: python3 .github/workflows/app-patch-1688.py  # retry 4
       - name: Ergebnis melden
         if: always()
         run: cat .build/v1688-report.json || true
