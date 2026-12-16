@@ -9,7 +9,7 @@ FN = "function routeWalkDedupe(cons) {   // v1.6.88: reine Fuss-/Modus-Verbindun
 def note(step, detail=""):
     rep["steps"].append({"step": step, "detail": detail})
 
-HINTS = {"fn-insert": "function drouteQuery(dc, ac, t) {", "search": "Verbindung ueber delfirouting, "more": "routeMoreCons", "verline": "Version 1.6.87", "stand": "(Stand v1.6.87)", "gradle-code": "versionCode 215", "gradle-name": "versionName"}
+HINTS = {"fn-insert": "function drouteQuery(dc, ac, t) {", "search": "Verbindung ueber delfirouting", "more": "routeMoreCons", "verline": "Version 1.6.87", "stand": "(Stand v1.6.87)", "gradle-code": "versionCode 215", "gradle-name": "versionName"}
 
 def must(s, old, new, name):
     n = s.count(old)
