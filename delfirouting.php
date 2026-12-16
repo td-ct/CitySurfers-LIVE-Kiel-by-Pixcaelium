@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 /**
- * delfirouting.php - v0.2.24
+ * delfirouting.php - v0.2.25
  * Eigenes deutschlandweites OEPNV-Routing (Tuer zu Tuer) aus DELFI-Fahrplandaten.
  * Primaerquelle ist das DODP-Gesamtdeutschland-Zip (opendata-oepnv.de,
  * Soll-Daten bis ca. 31.3.2027, einmaliger Vollbau mit 128-Tage-Bitmasken je
@@ -11,6 +11,13 @@ declare(strict_types=1);
  * Zubringer-/Ziellaeufe OSRM-geroutet (FOSSGIS, Fallback Luftlinie 1,3x mit
  * 5 km/h), Modi &vm=walk|bike|ebike|scoot (17/22/18 km/h, +2 min Handhabung).
  *
+ * v0.2.25 Fussweg-Dedupe (16.12.2026, Timo-Fund live Suchsdorf -> An der Au,
+ *   23:48): Nachts erzeugt die Wellen-Engine in JEDE Welle eine reine
+ *   Fussweg-Verbindung (Start -> Ziel), die Antwort bestand aus 1x Nachtbus
+ *   plus einer Kette reiner Fussweg-Karten im Minutenabstand. Fix: Reine
+ *   Fussweg-Conns (kein jny-Bein) werden nach der Ankunftssortierung auf die
+ *   ERSTE reduziert; dieselbe Strecke zu einem spaeteren Aufbruch ist kein
+ *   eigenes Ergebnis mehr.
  * v0.2.24 Katalog-GANZSTATION (13.12.2026, Timo-Fund live An der Au): Der
  *   stopcatalog lieferte nur die Abfahrte des NAECHSTEN Bussteigs; an der Au
  *   stehen zwei Haltestellen (17 m auseinander, je Richtung einer, DELFI-IDs
@@ -388,7 +395,7 @@ declare(strict_types=1);
  * PHP pack:route N/V/n/v/P/g == Python struct '>I'/'<I'/'<H'/'<Q'/'<f'.
  */
 
-const DFR_V          = 'delfirouting 0.2.24';
+const DFR_V          = 'delfirouting 0.2.25';
 const DFR_TT_URL     = '';            /* DODP opendata-oepnv.de-Link (spaeter) */
 const DFR_RT_URL     = 'https://realtime.gtfs.de/realtime-free.pb';
 const DFR_DODP_FRESH = 1814400;       /* DODP-Zip zaehlt 21 Tage als frisch */
@@ -2896,8 +2903,20 @@ function dfr_route(DfrIdx $ix, float $fLa, float $fLo, float $tLa, float $tLo,
             'dur' => $dur, 'chg' => max(0, $lines - 1), 'legs' => $legs]];
     }
     usort($conns, fn($a, $b) => $a[0] <=> $b[0]);   /* v0.2.12: nach echter Ankunft */
+    /* v0.2.25: reine Fussweg-Conns (kein jny-Bein) nur die ERSTE behalten,
+     * jede Welle erzeugt sonst eine eigene Karte im Minutenabstand. */
     $outC = [];
-    foreach ($conns as $c) $outC[] = $c[1];
+    $seenWalk = false;
+    foreach ($conns as $c) {
+        $isWalk = true;
+        foreach (($c[1]['legs'] ?? []) as $lg)
+            if (($lg['k'] ?? '') === 'jny') { $isWalk = false; break; }
+        if ($isWalk) {
+            if ($seenWalk) continue;
+            $seenWalk = true;
+        }
+        $outC[] = $c[1];
+    }
     return ['conns' => $outC];
 }
 
