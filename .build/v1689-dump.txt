@@ -1,0 +1,611 @@
+### rowSyncFrac ###
+function rowSyncFrac(raw, pos) {
+  const pts = [];
+  for (let i = 0; i < (raw || []).length; i++)
+    if (raw[i] && raw[i].lat != null && raw[i].lon != null) pts.push({ r: i, lat: raw[i].lat, lon: raw[i].lon });
+  if (!pos || pts.length < 2) return null;
+  const dms = [];
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) { const dm = dist(pts[i - 1], pts[i]); dms.push(dm); total += dm; }
+  if (total < 1) return { k: pts[0].r, sub: 0, frac: 0, d: dist(pos, pts[0]) };
+  let cum = 0, best = null;
+  for (let i = 1; i < pts.length; i++) {
+    const rh = rhombHit(pts[i - 1], pts[i], pos);   // v1.6.83: nur innerhalb der Stations-Raute
+    if (rh != null && (best == null || rh.d < best.d)) {
+      best = { d: rh.d, k: pts[i - 1].r, sub: rh.t,
+        frac: (cum + rh.t * dms[i - 1]) / total };
+    }
+    cum += dms[i - 1];
+  }
+  return best;   // v1.6.83: ausserhalb aller Rauten null, Vorhersage friert ein (kein Fahrplan-Fallback)
+}
+
+// ---------- Wecker je Haltestelle im Fahrtverlauf ----------
+// Auslösung: Distanz zur Station (GPS) ODER Minuten vor der geplanten bzw.
+// aktualisierten Abfahrtszeit. Zwei Stufen: Vibration (sofern vom Gerät
+// unterstützt) und Weckton (im Browser). Bei aktivem Wecker wird die Zeit der
+// Station alle (Auswahlzeit)/2 Minuten neu geprüft.
+const alarms = new Map();       // "tripId|sn" -> {sn, name, dist, leadMin, vib, tone, lastPoll}
+// Globale Taster oben: alle Wecker ein/aus bzw. alle Nach-Hause-Hinweise ein/aus
+// v1.6.50 (Timo-Wunsch 27.11.2026): Die drei Alarm-Arten (🦉 Stations-Alarme,
+// 🕊️ Nach-Hause-Alarme, 🐿️ Abfahrts-Alarme) haben je drei FREIGABEN, die für
+// ALLE Alarme der Art gelten: snd = Läuten (Ton), vib = Vibration, andr =
+// Android-Benachrichtigung. false = gesperrt. Das Nachrichtenfenster im Programm
+// bleibt von ALLEN Freigaben unberührt: Es zeigt jede Auslösung immer.
+const ART_KEYS = ["clk", "fh", "pkg"];
+const ART_META = {
+  clk: { sym: "🦉", name: "Stations-Alarme", hint: "wacht und weckt pünktlich" },   // v1.6.52: Tiere je Art + Einzeilen-Hinweis
+  fh:  { sym: "🕊️", name: "Nach-Hause-Alarme", hint: "fliegt dir den Heimweg voraus" },
+  pkg: { sym: "🐿️", name: "Abfahrts-Alarme", hint: "sammelt und prüft Abfahrten" }
+};
+const artCfg = {};
+for (const k of ART_KEYS) artCfg[k] = { snd: true, vib: true, andr: true };
+try {
+  const ac = JSON.parse(localStorage.getItem("kvg-artcfg") || "null");
+  if (ac && typeof ac === "object")
+    for (const k of ART_KEYS) if (ac[k] && typeof ac[k] === "object") Object.assign(artCfg[k], ac[k]);
+  // Migration der alten Ruhe-Knopf-Schalter (vor v1.6.50): stumm geschaltet
+  // heißt Ton UND Vibration der Art gesperrt, Android-Benachrichtigung blieb an.
+  if (localStorage.getItem("kvg-alarms-off") === "1") { artCfg.clk.snd = false; artCfg.clk.vib = false; }
+  if (localStorage.getItem("kvg-fh-off") === "1") { artCfg.fh.snd = false; artCfg.fh.vib = false; }
+  try { localStorage.removeItem("kvg-alarms-off"); } catch (e) {}   // einmalig migriert, danach weg
+  try { localStorage.removeItem("kvg-fh-off"); } catch (e) {}
+} catch (e) {}
+// v1.6.58: Globaler Antipp-Modus des Alarm-Knopfs: "full" = die individuellen
+// Freigaben gelten, "vib" = fuer ALLE drei Arten nur Vibration, "off" = fuer
+// ALLE drei komplett aus. Der Modus ueberlagert NUR die Signalisierung (artOn),
+// er veraendert die eingestellten Freigaben der einzelnen Alarmarten NICHT
+// (kvg-artcfg bleibt unangetastet), Nachrichtenfenster bleibt immer an.
+let muteCycle = "full";
+try { const v = localStorage.getItem("kvg-mutecycle"); if (v === "vib" || v === "off") muteCycle = v; } catch (e) {}
+function saveMuteCycle() { try { localStorage.setItem("kvg-mutecycle", muteCycle); } catch (e) {} }
+function muteCycleTxt() {
+  return muteCycle === "full" ? "alles an (individuelle Freigaben gelten)"
+    : muteCycle === "vib" ? "nur Vibration (kein Läuten, keine Android-Benachrichtigung)"
+    : "komplett aus (kein Läuten, keine Vibration, keine Android-Benachrichtigung)";
+}
+function artOn(k, x) {   // Freigabe je Art; v1.6.58: Antipp-Modus ueberlagert TEMPORAER
+  if (muteCycle === "off") return false;
+  if (muteCycle === "vib") return x === "vib";
+  return artCfg[k][x] !== false;
+}
+function artState(k) {   // "full" = Ton+Vib, "vib" = nur Vibration, "snd" = nur Ton, "off" = gesperrt
+  return artOn(k, "snd") && artOn(k, "vib") ? "full"
+    : artOn(k, "vib") ? "vib" : artOn(k, "snd") ? "snd" : "off";
+}
+function artStateTxt(k) {
+  const st = artState(k);
+  return st === "full" ? "voller Alarm" : st === "vib" ? "nur Vibration"
+    : st === "snd" ? "nur Läuten (ohne Vibration)" : "gesperrt (nur Nachrichtenfenster)";
+}
+function saveArtCfg() { try { localStorage.setItem("kvg-artcfg", JSON.stringify(artCfg)); } catch (e) {} }
+saveArtCfg();
+// v1.6.50: Kopfzeile je Alarm-Liste (🦉/🕊️/🐿️) mit den drei Freigabe-Knöpfen
+function artHeadHtml(art) {
+  const m = ART_META[art], c = artCfg[art];
+  const tg = (x, sym, lbl) => '<button class="afbtn arttog' + (c[x] === false ? " artoff" : "") +
+    '" data-arttg="' + art + ":" + x + '" title="' + lbl + " dieser Alarm-Art (gilt für ALLE " + m.name + "): " +
+    (c[x] === false ? "derzeit GESPERRT – antippen erlaubt es wieder" : "derzeit erlaubt – antippen sperrt es") +
+    '. Das Nachrichtenfenster im Programm bleibt immer an.">' + sym + "</button>";
+  return '<div class="alrow arthead" title="Freigaben dieser Alarm-Art (für alle Alarme der Art): 🔔 Läuten, 📳 Vibration, 📱 Android-Benachrichtigung">' +
+    '<span class="afsname"><b>' + m.sym + " " + m.name + ':</b> <span class="dim">' + escapeHtml(artStateTxt(art)) + "</span></span>" +
+    '<span class="artheadbtns">' + tg("snd", "🔔", "Läuten (Ton)") + tg("vib", "📳", "Vibration") + tg("andr", "📱", "Android-Benachrichtigung") + "</span></div>";
+}
+function artHintHtml(art) {
+  if (artState(art) === "full" && artOn(art, "andr")) return "";
+  return '<div class="alrow alhint"><span class="afsname dim">ℹ ' +
+    (artState(art) === "vib" ? "nur Vibration, kein Läuten" :
+     artState(art) ==
+
+### updateTripBeam ###
+function updateTripBeam() {
+  const wrapEl = (busPanel && !busPanel.hidden) ? busPanel.querySelector(".trip") : null;
+  const beam = wrapEl && wrapEl.querySelector(".tripbeam");
+  if (!beam) return;
+  const tstops = currentTrip && currentTrip.stops;
+  const use = !!(wrapEl && tstops && tstops.length && currentBus && currentBus.tripOpen !== false);
+  if (!use) { beam.style.display = "none"; tripBeamLast.show = false; wrapEl.querySelectorAll(".trow.tpass").forEach(el => el.classList.remove("tpass")); return; }
+  const rows = {};
+  wrapEl.querySelectorAll(".trow[data-tri]").forEach(el => { rows[Number(el.dataset.tri)] = el; });
+  const vis = Object.keys(rows).map(Number).sort((x, y) => x - y);
+  if (vis.length < 2) { beam.style.display = "none"; tripBeamLast.show = false; return; }
+  const wr = wrapEl.getBoundingClientRect();   // v1.6.83: Zeiten (Raum-Zeit) entfernt
+  const cyc = i => { const r = rows[i].getBoundingClientRect(); return r.top + r.height / 2 - wr.top; };
+  const y0 = cyc(vis[0]), y1 = cyc(vis[vis.length - 1]);
+  // v1.6.17 Strahl-SPITZE = exakte GPS-Projektion: Der Strahl endet haargenau
+  // dort, wo sich die aktuelle Position zwischen den ZWEI naechsten Stationen
+  // geometrisch hinprojiziert (Abstands-Verhaeltnis, vor und zurueck mitlaufend,
+  // nicht mehr nur als Minimum zur Raum-Zeit-Prognose). Die Zeit entscheidet
+  // AUSSCHLIESSLICH in unsicheren Faellen: kein GPS, GPS weit abseits oder eine
+  // mehrdeutige Spur (Verlauf faehrt auf sich selbst zurueck, gleiche Linie
+  // wieder entgegen) - nur dann laeuft die Spitze zeitproportional (Raum-Zeit).
+  // v1.6.80 (Timo): GPS-Projektion 1:1 aus dem Routenfahrtverlauf uebernommen
+  // (routeDotBest auf einem einzigen jny-Abschnitt, exakt wie ein ausgeklappter
+  // Verlauf dort): rowSyncFrac projiziert lueckentolerant ueber ALLE Halt-
+  // Koordinaten der Fahrt (Stationen ohne Koordinaten ueberspringt die
+  // Geometrie, die Zeilen-Nummerierung bleibt trotzdem stabil), der Punkt
+  // laeuft stationssynchron zwischen den Zeilen. Fuss-/Scooter-/Radwege gibt es
+  // im Einzelfahrtverlauf nicht, der jny-Zweig genuegt. Die bisherige Kette
+  // (tripGeomSegs + dotSegBest) brach an jeder Station ohne Koordinaten ab.
+  let geo = null;
+  if (gpsState === "on" && myPos && tstops) {
+    const rawStops = tstops.map(st => {
+      if (st && st.lat != null && st.lon != null) return st;
+      const alt = stops.find(x => x.shortName === st.shortName) || dbStopOf(st.shortName);
+      return (alt && alt.lat != null) ? Object.assign({}, st, { lat: alt.lat, lon: alt.lon }) : st;
+    });
+    const gb = rawStops.filter(st => st && st.lat != null && st.lon != null).length >= 2 ?
+      routeDotBest([{ kind: "jny", stops: rawStops }], myPos, null, null) : null;
+    if (gb && gb.seg != null) {
+      const kk = Math.max(0, Math.min(vis.length - 2,
+        Math.max(0, vis.filter(i => i <= gb.seg.k).length - 1)));
+      geo = { i0: vis[kk], i1: vis[kk + 1], f: gb.seg.sub, d: gb.d, amb: gb.amb };
+    }
+  }
+  let y = null;
+  // v1.6.83 (Timo): Die Strahlspitze sagt NUR etwas ueber die GPS-Position aus.
+  // Akzeptiert wird nur eine Position INNERHALB der Raute zwischen zwei
+  // Stationen (ohne Mehrdeutigkeit); zwischen den Rauten verharrt der letzte
+  // akzeptierte Stand (tripBeamGeo), bis man in die Raute der kommenden
+  // Station hineinlaeuft. Zeiten schieben nichts mehr nach vorn.
+  const acc = (geo && !geo.amb) ? geo : null;
+  if (acc) tripBeamGeo = { i0: acc.i0, i1: acc.i1, f: acc.f };
+  const ug = acc || tripBeamGeo;
+  if (ug && rows[ug.i0] && rows[ug.i1]) {
+    const gr0 = rows[ug.i0].getBoundingClientRect();
+    const gy0 = gr0.top + gr0.height / 2 - wr.top;
+    y = gy0;
+    if (ug.i1 != null && rows[ug.i1]) {
+      const gr1 = rows[ug.i1].getBoundingClientRect();
+      y = gy0 + ug.f * (gr1.top + gr1.height / 2 - wr.top - gy0);
+    }
+  }
+  if (y == null) { beam.style.display = "none"; tripBeamLast.show = false; wrapEl.querySelectorAll(".trow.tpass").forEach(el => el.classList.remove("tpass")); return; }
+  y = Math.max(y0, Math.min(y1, y));
+  // v1.6.23 (Timo): Port aus dem Gesamtfahrtverlauf - der Strahl aktiviert die
+  // Stationskreise STATIONSSYNCHRON, jeder Kreis genau im Moment des geometri-
+  // schen Passierens, vor und zurueck mitlaufend. EINE Farbe wie der Strahl.
+  vis.forEach(i => {
+    const r2 = rows[i].getBoundingClientRect();
+    rows[i].classList.toggle("tpass", (r2.top + r2.height / 2 - wr.top) <= y + 0.5);
+  });
+  // v1.6.75: "block" statt "" - die CSS-Grundregel steht auf display:none,
+  // ein leere Inline-Wert wuerde sie wieder durchlassen und den Strahl
+  // unsichtbar machen (Ursache: Strahl/Punkt erschienen nie im Einzelfahrtverlauf).
+  beam.style.display = "block";
+  beam.style.top = y0 + "px";
+  const beamH = Math.max(0, Math.round(y - y0));
+  beam.style.height = beamH + "px";
+  tripBeamLast = { show: true, top: y0, h: beamH };   // v1.6.76: Stand fuer den naechsten Re-Render merken
+}
+// v1.6.17: Stations-Segmente des sichtbaren Verlaufs (Zeilen-Koordinaten und
+// their stations) gemeinsam fuer Leuchtpunkt und Strahl: Eine Quelle, damit die
+// Spitze des Strahls und der Punkt immer dieselbe Position ausweisen.
+function tripGeomSegs(wrapEl, tstops) {
+  const rows = {};
+  wrapEl.querySelectorAll(".trow[data-tri]").forEach(el => { rows[Number(el.dataset.tri)] = el; });
+  const vis = Object.keys(rows).map(Number).sort((x, y) => x - y);
+  if (!vis.length) return { rows: rows, vis: vis, segs: [] };
+  const stopOf = i => (tstops[i] && tstops[i].lat != null) ? tstops[i] :
+    (stops.find(x => x.shortName === tstops[i].shortName) || dbStopOf(tstops[i].shortName));
+  const segs = [];
+  for (let k = 0; k < vis.length; k++) {
+    const a = stopOf(vis[k]);
+    const nb = k + 1 < vis.length ? vis[k + 1] : null;
+    const b = nb != null ? stopOf(nb) : null;
+    if (a && b) segs.push({ i0: vis[k], i1: nb, a: a, b: b });
+    else if (a && nb == null) segs.push({ i0: vis[k], i1: null, a: a, b: null });   // letzte sichtbare Zeile als
+
+### tripBeamGeo ###
+tripBeamGeo = null; }   // v1.6.83: Rauten-Stand gehoert zur Fahrt
+  else currentTrip.loading = true;
+  if (currentBus) currentBus.trip = currentTrip;   // Verlauf gehört zu diesem Fahrt-Unter-Reiter
+  if (currentBus) currentBus.tripOpen = true;   // Fahrtverlauf auftauen
+  if (force) {
+    for (const k of [...tripDelayCache.keys()]) {
+      if (k.endsWith("|" + tripId)) tripDelayCache.delete(k);
+    }
+  }
+  renderBusPanel();
+  const dep = findDepOf(sn, tripId);
+  if (isDB(sn) || isRS(sn) || (dep && dep.planned)) {
+    // Züge UND geplante KVG-Fahrten (Nachtfahrplan, „früher“): Der Fahrtverlauf
+    // kommt über NAH.SH-JourneyDetails – die KVG-Live-Schnittstelle kennt diese
+    // Fahrten (noch) nicht, ihre Trip-IDs sind HAFAS-jids. Bei geplanten KVG-
+    // Fahrten werden die NAH.SH-Stationen auf bekannte KVG-Haltestellen
+    // abgebildet (klickbar, GPS-Fortschritt, Wecker).
+    // v1.6.45: Fern-Stationen (RS:) ebenfalls - deren Trip-IDs sind nah.sh-jids,
+    // derselbe JourneyDetails-Weg. Bisher landeten sie im KVG-Zweig, der diese
+    // jids nicht kennt: kein Einzelfahrt-Verlauf, z. B. RE7 ab Hamburg Hbf.
+    await dbTrip(tripId, dep ? dep.plannedTime : null, !!dep && !!dep.planned);
+    if (currentBus && currentBus.tripId === tripId) { tripTitleSync(); renderBusPanel(); }
+    return;
+  }
+  try {
+    const res = await apiFetch("kvg", TRIP_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: "tripId=" + encodeURIComponent(tripId)
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    // bereits befahrene Haltestellen (old, DEPARTED) vor die restliche Fahrt hängen.
+    // Die Zeiten aus tripPassages sind die (prognostizierten) IST-Zeiten -> "Aktuell".
+    // Sie füllen die Spalte komplett beim Öffnen; die Spalte "Gep." (Soll) kommt je
+    // Station aus den Abfahrtstafeln und wird über den globalen ↻-Knopf geladen.
+    const mapKvgStop = p => ({
+      shortName: p.stop.shortName, name: p.stop.name,
+      time: p.actualTime, plannedTime: "",
+      status: p.status, seq: Number(p.stop_seq_num) || 0
+    });
+    mergeTripStops(currentTrip, (data.old || []).map(mapKvgStop)
+      .concat((data.actual || []).map(mapKvgStop)));   // einschmelzen statt ersetzen
+    currentTrip.route = data.routeName || "";
+    currentTrip.direction = data.directionText || "";
+    // Soll/Ist der Starthaltestelle aus der Abfahrtstafel übernehmen (keine Zusatzabfrage)
+    const dep0 = ((viewOf(sn) && viewOf(sn).deps) || []).find(d => d.tripId === tripId);
+    if (dep0 && dep0.plannedTime) {
+      const [ph, pm] = dep0.plannedTime.split(":").map(Number);
+      const [ah, am] = (dep0.actualTime || dep0.plannedTime).split(":").map(Number);
+      currentTrip.delay[sn + "|" + tripId] = {
+        plannedTime: dep0.plannedTime, actualTime: dep0.actualTime,
+        delayMin: (isFinite(ph) && isFinite(pm) && isFinite(ah) && isFinite(am))
+          ? (ah * 60 + am) - (ph * 60 + pm) : null,
+        ts: Date.now()
+      };
+    }
+    currentTrip.loading = false;
+    tripTitleSync();
+    // Einstiegshaltestelle: erster Stations-Durchgang dieser Fahrt an der
+    // angeklickten Station. Standardansicht des Verlaufs beginnt dort (Expand-
+    // Knopf zeigt den ganzen Lauf). Bestimmung wie bei den Zügen: Durchgang,
+    // dessen Zeit der Abfahrtszeit aus der Liste am nächsten kommt.
+    let fi = -1, fBest = null;
+    const depClock = (dep && (dep.actualTime || dep.planne
+
+### rhombHit ###
+function rhombHit(a, b, pos) {
+  if (!a || !b || !pos || a.lat == null || b.lat == null) return null;
+  const dab = dist(a, b);
+  if (dab < 1) return null;
+  if (dist(pos, a) + dist(pos, b) > Math.SQRT2 * dab) return null;   // ausserhalb der Raute
+  const t = segFrac(a, b, pos);
+  const proj = { lat: a.lat + (b.lat - a.lat) * t,
+                 lon: (a.lon || 0) + (((b.lon || 0) - (a.lon || 0)) * t) };
+  return { t: t, d: dist(proj, pos) };
+}
+function rowSyncFrac(raw, pos) {
+  const pts = [];
+  for (let i = 0; i < (raw || []).length; i++)
+    if (raw[i] && raw[i].lat != null && raw[i].lon != null) pts.push({ r: i, lat: raw[i].lat, lon: raw[i].lon });
+  if (!pos || pts.length < 2) return null;
+  const dms = [];
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) { const dm = dist(pts[i - 1], pts[i]); dms.push(dm); total += dm; }
+  if (total < 1) return { k: pts[0].r, sub: 0, frac: 0, d: dist(pos, pts[0]) };
+  let cum = 0, best = null;
+  for (let i = 1; i < pts.length; i++) {
+    const rh = rhombHit(pts[i - 1], pts[i], pos);   // v1.6.83: nur innerhalb der Stations-Raute
+    if (rh != null && (best == null || rh.d < best.d)) {
+      best = { d: rh.d, k: pts[i - 1].r, sub: rh.t,
+        frac: (cum + rh.t * dms[i - 1]) / total };
+    }
+    cum += dms[i - 1];
+  }
+  return best;   // v1.6.83: ausserhalb aller Rauten null, Vorhersage friert ein (kein Fahrplan-Fallback)
+}
+
+// ---------- Wecker je Haltestelle im Fahrtverlauf ----------
+// Auslösung: Distanz zur Station (GPS) ODER Minuten vor der geplanten bzw.
+// aktualisierten Abfahrtszeit. Zwei Stufen: Vibration (sofern vom Gerät
+// unterstützt) und Weckton (im Browser). Bei aktivem Wecker wird die Zeit der
+// Station alle (Auswahlzeit)/2 Minuten neu geprüft.
+const alarms = new Map();       // "tripId|sn" -> {sn, name, dist, leadMin, vib, tone, lastPoll}
+// Globale Taster oben: alle Wecker ein/aus bzw. alle Nach-Hause-Hinweise ein/aus
+// v1.6.50 (Timo-Wunsch 27.11.2026): Die drei Alarm-Arten (🦉 Stations-Alarme,
+// 🕊️ Nach-Hause-Alarme, 🐿️ Abfahrts-Alarme) haben je drei FREIGABEN, die für
+// ALLE Alarme der Art gelten: snd = Läuten (Ton), vib = Vibration, andr =
+// Android-Benachrichtigung. false = gesperrt. Das Nachrichtenfenster im Programm
+// bleibt von ALLEN Freigaben unberührt: Es zeigt jede Auslösung immer.
+const ART_KEYS = ["clk", "fh", "pkg"];
+const ART_META = {
+  clk: { sym: "🦉", name: "Stations-Alarme", hint: "wacht und weckt pünktlich" },   // v1.6.52: Tiere je Art + Einzeilen-Hinweis
+  fh:  { sym: "🕊️", name: "Nach-Hause-Alarme", hint: "fliegt dir den Heimweg voraus" },
+  pkg: { sym: "🐿️", name: "Abfahrts-Alarme", hint: "sammelt und prüft Abfahrten" }
+};
+const artCfg = {};
+for (const k of ART_KEYS) artCfg[k] = { snd: true, vib: true, andr: true };
+try {
+  const ac = JSON.parse(localStorage.getItem("kvg-artcfg") || "null");
+  if (ac && typeof ac === "object")
+    for (const k of ART_KEYS) if (ac[k] && typeof ac[k] === "object") Object.assign(artCfg[k], ac[k]);
+  // Migration der alten Ruhe-Knopf-Schalter (vor v1.6.50): stumm geschaltet
+  // heißt Ton UND Vibration der Art gesperrt, Android-Benachrichtigung blieb an.
+  if (localStorage.getItem("kvg-alarms-off") === "1") { artCfg.clk.snd = false; artCfg.clk.vib = false; }
+  if (localStorage.getItem("kvg-fh-off") === "1") { artCfg.fh.snd = false; artCfg.fh.vib = false; }
+  try { localStorage.removeItem("kvg-alarms-off"); } catch (e) {}   // einmalig migriert, danach weg
+  try { localStorage.removeItem("kvg-fh-off"); } catch (e) {}
+} catch (e) {}
+// v1.6.58: Globaler Antipp-Modus des Alarm-Knopfs: "full" = die individuellen
+// Freigaben gelten, "vib" = fuer ALLE drei Arten nur Vibration, "off" = fuer
+// ALLE drei komplett aus. Der Modus ueberlagert NUR die Signalisierung (artOn),
+// er veraendert die eingestellten Freigaben der einzelnen Alarmarten NICHT
+// (kvg-artcfg bleibt unangetastet), Nachrichtenfenster bleibt immer an.
+let muteCycle = "full";
+try { const v = localStorage.getItem("kvg-mutecycle"); if (v === "vib" || v === "off") muteCycle = v; } catch (e) {}
+function saveMuteCycle() { try { localStorage.setItem("kvg-mutecycle", muteCycle); } catch (e) {} }
+function muteCycleTxt() {
+  return muteCycle === "full" ? "alles an (individuelle Freigaben gelten)"
+    : muteCycle === "vib" ? "nur Vibration (kein Läuten, keine Android-Benachrichtigung)"
+    : "komplett aus (kein Läuten, keine Vibration, keine Android-Benachrichtigung)";
+}
+function artOn(k, x) {   // Freigabe je Art; v1.6.58: Antipp-Modus ueberlagert TEMPORAER
+  if (muteCycle === "off") return false;
+  if (muteCycle === "vib") return x === "vib";
+  return artCfg[k][x] !== false;
+}
+function artState(k) {   // "full" = Ton+Vib, "vib" = nur Vibration, "snd" = nur Ton, "off" = gesperrt
+  return artOn(k, "snd") && artOn(k, "vib") ? "full"
+    : artOn(k, "vib") ? "vib" : artOn(k, "snd") ? "snd" : "off";
+}
+function artStateTxt(k) {
+  const st = artState(k);
+  return st === "full" ? "voller Alarm" : st === "vib" ? "nur Vibration"
+    : st === "snd" ? "nur Läuten (ohne Vibration)" : "gesperrt (nur Nachrichtenfenster)";
+}
+function saveArtCfg() { try { localStorage.setItem("kvg-artcfg", JSON.stringify(artCfg)); } catch (e) {} }
+saveArtCfg();
+// v1.6.50: Kopfzeile je Alarm-Liste (🦉/🕊️/🐿️) mit den drei Freigabe-Knöpfen
+function artHeadHtml(art) {
+  const m = ART_META[art], c = artCfg[art];
+  const tg = (x, sym, lbl) => '<button class="afbtn arttog' + (c[x] === false ? " artoff" : "") +
+    '" data-arttg="' + art + ":" + x + '" title="' + lbl + " dieser Alarm-Art (gilt für ALLE " + m.name + "): " +
+    (c[x] === false ? "derzeit GESPERRT – antippen erlaubt es wieder" : "derzeit erlaubt – antippen sperrt es") +
+    '. Das Nachrichtenfenster im Programm bleibt immer an.">' + sym + "</button>";
+  return '<div class="alrow arthead" title="Freigaben dieser Alarm-Art (für alle Alarme der Art): 🔔 Läuten, 📳 Vibration, 📱 Android-Benachrichtigung">' +
+    '<span class="afsname"><b>' + m.sym + " " + m.name + ':</b> <span class="dim">' + escapeHt
+
+### tripProgressUpdate ###
+function tripProgressUpdate(trip, pos, nowMs, opts) {
+  const out = { atIdx: null, commitIdx: null, revoke: false, etaTs: null, suspect: false };
+  if (!trip || !trip.stops || !trip.stops.length || !pos) return out;
+  const coordsOf = opts && opts.coordsOf;
+  if (!coordsOf) return out;
+  // Positionsverlauf führen (jeder Aufruf prüft auf neue Position)
+  const trail = (trip.gpsTrail = trip.gpsTrail || []);
+  const lastT = trail.length ? trail[trail.length - 1] : null;
+  if (!lastT || lastT.ts < nowMs - 500 ||
+      Math.abs(lastT.lat - pos.lat) > 1e-7 || Math.abs(lastT.lon - pos.lon) > 1e-7) {
+    trail.push({ lat: pos.lat, lon: pos.lon, ts: nowMs });
+  }
+  while (trail.length && (nowMs - trail[0].ts > TRIP_TRAIL_MS || trail.length > 12)) trail.shift();
+  // Bewegungsvektor + Geschwindigkeit: ältester Punkt im Verlag gegen aktuell
+  let h = null, speed = 0;
+  if (trail.length >= 2) {
+    const p0 = trail[0];
+    const dt = (nowMs - p0.ts) / 1000;
+    if (dt >= 3) {
+      const dLat = pos.lat - p0.lat, dLon = pos.lon - p0.lon;
+      const dm = dist(p0, pos);
+      if (dm >= 2) { h = { lat: dLat, lon: dLon }; speed = dm / dt; }   // < 2 m: steht (fast) still
+    }
+  }
+  // Plausibilität: Kann die Fahrt an der Station gerade wirklich sein?
+  // (Maßstab: Abfahrtszeit dort, erweitertes Fenster; wie im Rendering)
+  const plausible = i => {
+    const s = trip.stops[i];
+    const key0 = s.key || (s.shortName + "|" + trip.tripId);
+    const dl0 = trip.delay[key0];
+    const depStr = (dl0 && dl0.actualTime) || s.time || s.plannedTime || "";
+    const [dh0, dm0] = depStr.split(":").map(Number);
+    if (!isFinite(dh0) || !isFinite(dm0)) return true;   // keine Zeitinfo -> zulassen
+    const n0 = new Date(nowMs);
+    const nowMin0 = n0.getHours() * 60 + n0.getMinutes() + n0.getSeconds() / 60;
+    const depMin0 = dh0 * 60 + dm0;
+    let tripLagMin = 0;
+    for (const k in trip.delay) {
+      const dd = trip.delay[k];
+      if (dd && dd.delayMin != null && dd.delayMin > tripLagMin) tripLagMin = dd.delayMin;
+    }
+    const hasActual = !!(dl0 && dl0.actualTime) || !!s.time;
+    const winBefore = 3;
+    const winAfter = hasActual ? 5 : tripLagMin + 5;
+    if (nowMin0 < depMin0 - winBefore || nowMin0 > depMin0 + winAfter) {
+      if (opts && typeof opts.onSuspect === "function") opts.onSuspect(i);
+      out.suspect = true;
+      return false;
+    }
+    return true;
+  };
+  // Nächste plausible Station im 50-m-Radius (bei mehreren die mit dem
+  // kleinsten Abstand). opts.skipAt(i) -> true haelt eine Station VON ALLEM
+  // GPS fern: keine "hier"-Markierung, keine GPS-Uhr, kein GPS-ETA
+  // (v1.6.7: die Einstiegs-/Abfahrtsstation eines Routen-Abschnitts; das
+  // eigene Fusz-GPS dort waere eine Abfahrts-Vorhersage aus dem Nichts -
+  // am Start zaehlt allein Echtzeit bzw. Fahrplan).
+  let best = null;
+  const skipAt = opts && typeof opts.skipAt === "function" ? opts.skipAt : null;
+  for (let i = 0; i < trip.stops.length; i++) {
+    const c = coordsOf(i);
+    if (!c) continue;
+    if (skipAt && skipAt(i)) continue;
+    const dm = dist(pos, c);
+    if (dm > TRIP_MARK_M) continue;
+    if (best != null && dm >= best.dm) continue;
+    if (!plausible(i)) continue;
+    best = { i, dm };
+  }
+  if (best != null) {
+    out.atIdx = best.i;
+    // ETA: projizierter Moment des Passierens der Station selbst („50 m weiter
+    // auf die Station verlegt“). Nur bei Bewegung; sonst live Uhr wie gehabt.
+    if (speed >= 0.5 && best.dm > 2) {
+      const eta = nowMs + (best.dm / speed) * 1000;
+      out.etaTs = Math.min(eta, nowMs + TRIP_MARK_ETA_MAX_MS);
+    }
+    return out;
+  }
+  // Kein 50-m-Treffer. Stand die Position zuletzt an einer Station (alter atIdx),
+  // entscheidet die Bewegungsrichtung über committen oder temporäres Zurücknehmen.
+  const prev = trip.atIdx;
+  if (prev == null) return out;
+  const posPrev = coordsOf(prev);
+  if (!posPrev || dist(pos, posPrev) <= TRIP_MARK_M) return out;   // noch drin (implausibel geworden)
+  const prevC = prev > 0 ? coordsOf(prev - 1) : null;
+  const nextC = prev < trip.stops.length - 1 ? coordsOf(prev + 1) : null;
+  if (h && prevC && nextC) {
+    const dotPrev = h.lat * (prevC.lat - pos.lat) + h.lon * (prevC.lon - pos.lon);
+    const dotNext = h.lat * (nextC.lat - pos.lat) + h.lon * (nextC.lon - pos.lon);
+    if (dotPrev > 0 && dotPrev > dotNext) { out.revoke = true; return out; }   // Richtung vorherige: zurücknehmen
+  }
+  out.commitIdx = prev;   // Richtung nächste Station / ohne Richtung: committen
+  return out;
+}
+
+function tripSectionHTML() {
+  if (!currentTrip || !currentBus || currentTrip.tripId !== currentBus.tripId) return "";
+  let html = '<div class="trip"><i class="tripbeam"' +   // v1.6.11: Raum-Zeit-Strahl; v1.6.76: letzter Stand inline, damit Re-Renders nicht von 0 neu hochwachsen
+    (tripBeamLast.show && tripBeamLast.top != null && tripBeamLast.h != null
+      ? ' style="display:block;top:' + tripBeamLast.top + 'px;height:' + tripBeamLast.h + 'px"'
+      : '') + '></i>';
+  if (currentTrip.loading && (!currentTrip.stops || !currentTrip.stops.length)) {
+    html += '<small class="rowinfo dim">Fahrtverlauf wird geladen …</small></div>';
+    return html;
+  }
+  if (currentTrip.error || !currentTrip.stops || !currentTrip.stops.length) {
+    html += '<small class="rowinfo dim">Fahrtverlauf gerade nicht verfügbar.</small></div>';
+    return html;
+  }
+  const pos = livePos();
+  const tstops = currentTrip.stops;
+  // Raum-Zeit-Fahrtbeobachtung: DER angesehene Verlauf (gesamte Fahrt) füttert
+  // die Raum-Zeit-Karte; die Fahrzeug-Erkennung behält Vorrang, wenn sie
+  // gerade auf genau dieser Fahrt läuft.
+  const sztW = sztTripWatch(currentTrip, tstops);
+  const sztWVeh = sztFresh();
+  // Fortschritt (GPS, NUR Live-Ortung): Station wird ab 50 m Annäherung als erreicht markiert;
+  // Richtung (vorherige/nächste Station) und Geschwindigkeit bestimmen, ob der
+  // Stand beim Verlassen committen oder temporär zurückgenommen wird. Details:
+  // tripProgressUpdate (reine Funktion
+
+### beamRender ###
+tripbeam { position: absolute; left: 10px; top: 0; width: 3px;   /* v1.6.76: 9->10px, Strahlmitte exakt auf der Kreismitte (11.5px) */
+    z-index: 2;   /* v1.6.81 (Timo): UEBER der dunklen Zeilen-Linie (.trow::before malt sonst darueber, der Strahl war die ganze Zeit verdeckt, sichtbar waren nur die Radius-Kerben), UNTER den Stationskreisen (z-index 3) */
+    border-radius: 2px; background: #7dd3fc;   /* v1.6.78 (Timo): Leucht-Glanz entfernt, genau derselbe blanke duenne Strich wie in der gewaehlten Route */
+    display: none; transition: height 1s linear; }
+  /* Kompakte Raum-Zeit-Ankunft unter der Ausstiegs-/Zielstation (v1.3.12):
+     kursiv (Klasse .szt), Farbe aus der Watch-Skala (.sztw-*), Details im title */
+  .trip .sztexit { padding: 0 2px 2px 30px; font-size: 0.85rem; font-weight: 600; }
+
+  /* Gewählte Route: pinke Fortschritts-Balken je Abschnitt, Kreise an allen
+     Start-/Umsteige-/End-Punkten, ein Punkt wandert über die Gesamtroute
+     (läuft HINTER den Kreisen). Basis dunkelpink, Fortschritt leuchtpink. */
+  .rtrail { position: relative; }
+  .rtrail .routesec { position: relative; padding-left: 30px; }
+  .rtrail .rtleg { position: absolute; left: 10px; top: 10px; bottom: -11px; width: 3px;
+    border-radius: 2px; background: #3b1631; }
+  /* Ausgeklappter Fahrverlauf: pinke Linie endet am Abschnitt, der schraege
+     Uebergang fuehrt zur blauen Verlaufs-Linie (rtlast weiter unten gewinnt). */
+  .rtrail .rtopen .rtleg { bottom: 0; }
+  .rtrail .rtlast .rtleg { bottom: 10px; }
+  /* v1.6.6 Lueckenlose Kette: Die Leiste jedes Folge-Abschnitts stoesst an das
+     Leisten-ENDE ihres Vorgaengers (10 px ueber dessen Rand), versteckt unter
+     dem dortigen Quer-Strich: nach einem Bus-/Bahn-Abschnitt (Rand 2 px bzw.
+     6 px zur Bus-/Bahn-Folge) und vor einem Bus-/Bahn-Abschnitt an die Spitze
+     des Zubringer-Ueberhangs. Der Strahl verlaeuft damit abschnittsueber-
+     greifend physisch als EINE Linie, ohne dass zwischen den Leisten nur die
+     dahinterliegende duenne Gesamt-Linie (rtspine) die Verbindung haelt; die
+     weichen Farbuebergaenge der rtspine bleiben dahinter unberuehrt */
+  .rtrail .routesec.rtjny + .routesec:not(.rtjny) .rtleg { top: -12px; }
+  .rtrail .routesec.rtjny + .routesec.rtjny .rtleg { top: -16px; }
+  .rtrail .routesec:not(.rtjny) + .routesec.rtjny .rtleg { top: 10px; }   /* v1.6.78 (Timo): Der pinke Zubringer-Strahl reicht bis zum Mitte-Punkt des ersten blauen Stationskreises (Ring-Mitte), der blaue Bus-Strahl beginnt ERST dort: keine blaue Leiste mehr ueber dem Kreis, die Grenze pink/blau sitzt genau auf dem erreichten GPS-Punkt */
+  .rtrail .rfill { position: absolute; left: 0; top: 0; width: 3px; height: 0;
+    border-radius: 2px; background: #ec4899; transition: height 1s linear; }
+  .rtrail .rtc { position: absolute; left: 6.5px; width: 10px; height: 10px; border-radius: 50%;
+    background: #0b1222; border: 2px solid #ec4899; box-sizing: border-box; z-index: 3; }
+  .rtrail .rtc.rttop { top: 5px; }
+  .rtrail .rtc.rtbot { bottom: 5px; }
+  /* Übergangs-Strich (v1.3.12; v1.6.6 mittig): Fuß-/Fahrrad-/Roller-Übergänge
+     bekommen keinen Kreis am Hauptstrang, sondern nur einen kleinen Anschluss-
+     Strich horizontal MITTIG auf dem Strahl, exakt so lang wie die Ring-
+     Durchmesser, auf der Hoehe der Ringmitten (der Punkt laeuft dort durch) */
+  .rtrail .rtlnk { position: absolute; left: 6.5px; top: 9px; width: 10px; height: 3px;
+    border-radius: 2px; background: #ec4899; z-index: 3; }
+  /* v1.5.6: Bus-/Bahn-Abschnitte im Strang: Die Abfahrts-Station traegt einen
+     kurzen BLAUEN Querstrich, seit v1.6.6 horizontal mittig auf dem Strahl und
+     exakt so lang wie die Stations-Kreise (dort sass frueher der lila Knopf),
+     die Anastation seit v1.6.5 ebenfalls einen BLAUEN (vorher hellrot); die
+     Abschnitts-Leiste laeuft dazwischen in
+     Dunkelblau, und der GPS-Fortschritt fuellt sie stationssynchron in
+     Hellblau auf: In aufgeklappten Verlaeufen erreicht der Strahl jeden
+     Stationskreis genau dann, wenn die Fahrt den Halt geometrisch passiert,
+     und aktiviert ihn dabei (.rtpass, Kreis hellblau gefuellt). Der rosa
+     Ziel-Ring (rtbot) bleibt Kreis; auf- und einklappen tut die Linien-Zeile
+     selbst (blaues Linien-Schild + Richtungstext antippen). */
+  .rtrail .rtline { position: relative; }
+  .rtrail .routesec.rtjny .rtleg { background: #1e3a5f; bottom: 10px; }
+  .rtrail .routesec.rtjny .rfill { background: #7dd3fc; }
+  /* v1.6.80 (Timo): Dritte Farbe im Routenfahrtverlauf: Fahrrad- und Roller-
+     Abschnitte laufen in Gruen (Basis dunkelgruen, GPS-Fortschritt hellgruen,
+     Anschluss-Strich gruen), Fusswege bleiben pink, Bus-/Bahn-Abschnitte
+     blau; die Gesamt-Linie (rtspine) faerbt ihre Strecke mit */
+  .rtrail .routesec.rtgreen .rtleg { background: #14532d; }
+  .rtrail .routesec.rtgreen .rfill { background: #22c55e; }
+  .rtrail .routesec.rtgreen .rtlnk { background: #22c55e; }
+  .rtrail .rtdep { position: absolute; left: 6.5px; top: 9px; width: 10px; height: 3px;
+    border-radius: 2px; background: #38bdf8; z-index: 3; }
+  .rtrail .rtal { position: absolute; left: 6.5px; bottom: 9px; width: 10px; height: 3px;
+    border-radius: 2px; background: #38bdf8; z-index: 3; }
+  .trip .trow.rtpass::after { background: #7dd3fc; border-color: #7dd3fc; }   /* v1.6.78 (Timo): Leucht-Ring entfernt, der Strahl bleibt die blanke Linie */
+  /* Eingebetteter Verlauf: Der Trip-Block liegt INNERHALB des Abschnitts (zwischen
+     Linien-Zeile und Anastation); der negative Rand haelt die blauen Stations-Kreise
+     exakt ueber dem pinken Strang (gleiche X-Koordinaten wie zuvor) */
+  .rtrail .routesec .trip { margin-left: -30px; }
+  .rtrail .rtdot { position: absolute; left: 6.5px; top: 0; width: 10px; height: 10px;
+    border-radius: 50%; background: #f472b6; display: none; z-index: 2;
+    box-shadow: 0 0 0 4px rgba(236, 72, 153, .25), 0 0 12px rgba(236, 72, 153, .8);
+    transition: top 1s linear, background .4s linear, box-shadow .4s linear; }
+  /* Farbübergang des Punkts: im ausgeklappten blauen Verlauf leuchtet er blau */
+  .rtrail .rtdot.rtblue { background: #7dd3fc;
+    box-shadow: 0 0 0 4px rgba(125, 211, 252, .28), 0 0 12px rgba(125, 211, 252, .85); }
+  /* v1.4.12 MM-Reiter (Micromobility Routing): das Strahl-Gefuege aus Leiste,
+     Fuellung, Ringen, Anschluss-Strich und GPS-Punkt komplett in Gruen plus
+     die gemeinsam aussehenden Sprung-Links zwischen OEPNV-Route und MM-Reiter */
+  .rtrail.mmrail .rtleg { background: #14532d; }
+  .rtrail.mmrail .rfill { background: #22c55e; }
+  .rtrail.mmrail .rtc { border-color: #22c55e; }
+  .rtrail.mmrail .rtlnk { background: #22c55e; }
+  .rtrail.mmrail .rtdot { background: #4ade80;
+    box-shadow: 0 0 0 4px rgba(74, 222, 128, .25), 0 0 12px rgba(74, 222, 128, .8); }
+  .achip.mmlink { border-color: #16a34a; color: #4ade80; background: rgba(34, 197, 94, .12); }
+  .achip.mmlink:hover { border-color: #22c55e; background: rgba(34, 197, 94, .2); }
+  /* EINE durchgehende Linie an der linken Seite der Route: Die rtspine wird
+     per JS von der Mitte des Start-Rings bis zur Mitte des End-Rings gezeichnet
+     (dunkelpinke Basis, in ausgeklappten Verlaeufen dunkelblau, weiche
+     Farbgange an den Grenzen) und schliesst JEDE Luecke, auch ueber Block-
+     Abstaende und Verlaufs-Koepfe hinweg. Sie liegt als erstes Element im
+     .rtrail unter Rail, Fuellung, Ringen und Zeilen; der Punkt laeuft darauf
+     entlang, ganz exakt dort, wo das GPS ihn sieht. */
+  .rtrail .rtspine { position: absolute; left: 10px; width: 3px; display: none; border-radius: 2px; }
+
+  /* API-Indikatoren: in der festen Statusleiste oben rechts (mit GPS-Symbol) */
+  #apiInd .ind { pointer-events: auto; cursor: pointer; }
+  #alarmInd { --c: #f59e0b; color: #f59e0b; font-size: 1rem; border: 1px solid #b45309;
+    border-radius: 999px; padding: 3px 8px; background: rgba(245,158,11,.12); }
+  #alarmInd::before { display: none; }
+  #alarmInd[hidden] { display: none; }
+  /* 🕊️ Finde-nach-Hause-Status: gleiche Größe wie 🦉, Normalfarbe = Blau des
+     großen „nach Hause“-Knopfs; ohne Elemente ausgegraut (wie 🦉 ohne Wecker) */
+  #fhInd { --c: #4d8fd6; color: #4d8fd6; font-size: 1rem; border: 1px solid #2f6fb3;
+    border-radius: 999px; padding: 3px 8px; background: rgba(77,143,214,.12); }
+  #fhInd::before { display: none; }
+  #fhInd[hidden] { display: none; }
+  /* 🐿️ Eichhörnchen-Alarm-Status (v1.6.33): gleiche Größe wie 🦉 und 🕊️,
+     Normalfarbe = Eichhörnchen-Braunorange; ohne Alarme ausgegraut (wie 🦉/🕊️) */
+  #pkgInd { --c: #d97706; color: #d97706; font-size: 1rem; border: 1px solid #92400e;
+    border-radius: 999px; padding: 3px 8px; background: rgba(217,119,6,.12); }
+  #pkgInd::before { display: none; }
+  #pkgInd[hidden] { display: none; }
+  #alarmInd.empty, #fhInd.empty, #pkgInd.empty { color: #94a3b8; border-color: #334155;
+    background: transparent; filter: grayscale(1); opacity: 0.55; }
+  #fhList { position: fixed; top: 42px; right: 12px; z-index: 52; background: #1e293
