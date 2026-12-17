@@ -6,28 +6,22 @@ rep = {"ok": True}
 try:
     s = open("index.html", encoding="utf-8").read()
     out = []
-    def dump(name, startPat, endPat, span=6000):
+    def dump(name, startPat, span=6000):
         m = re.search(startPat, s)
         if not m:
-            out.append("### "+name+": START nicht gefunden ("+startPat+")")
+            out.append("### " + name + ": START nicht gefunden (" + startPat + ")")
             return
         i = m.start()
-        e = s.find(endPat, i+10)
-        seg = s[i:(e if e>0 else i+span)]
-        out.append("### "+name+" ###")
+        seg = s[i:i+span]
+        out.append("### " + name + " ###")
         out.append(seg)
         out.append("")
-    dump("rowSyncFrac", r"function rowSyncFrac", r"
-function ")
-    dump("updateTripBeam", r"function updateTripBeam", r"
-function ")
-    dump("tripBeamGeo-Umfeld", r"tripBeamGeo", r"
-function ", 3000)
-    dump("rhombHit", r"function rhombHit", r"
-function ")
-    dump("tripProgressUpdate", r"function tripProgressUpdate", r"
-function ")
-    dump("beamRender", r"tripbeam", None, 9000)
+    dump("rowSyncFrac", r"function rowSyncFrac")
+    dump("updateTripBeam", r"function updateTripBeam")
+    dump("tripBeamGeo", r"tripBeamGeo", 3500)
+    dump("rhombHit", r"function rhombHit")
+    dump("tripProgressUpdate", r"function tripProgressUpdate")
+    dump("beamRender", r"tripbeam", 9000)
     txt = "\n".join(out)
     if len(txt) > 110000:
         txt = txt[:110000] + "\n### ABGESCHNITTEN"
