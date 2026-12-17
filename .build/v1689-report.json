@@ -1,0 +1,40 @@
+{
+ "steps": [
+  {
+   "step": "tpass",
+   "detail": "applied"
+  },
+  {
+   "step": "beamtop",
+   "detail": "applied"
+  },
+  {
+   "step": "verline",
+   "detail": "applied"
+  },
+  {
+   "step": "stand",
+   "detail": "applied"
+  },
+  {
+   "step": "gradle-code",
+   "detail": "applied"
+  },
+  {
+   "step": "gradle-name",
+   "detail": "applied"
+  },
+  {
+   "step": "write",
+   "detail": "index.html 1261969 -> 1262686 Zeichen"
+  },
+  {
+   "step": "node-check",
+   "detail": "1 Bloecke, 0 Fehler"
+  }
+ ],
+ "ok": true,
+ "ts": 1797505092.3381672,
+ "index_bytes": 1272860,
+ "index_md5": "a79df3d14224b4377e75d80dd1b515da"
+}
