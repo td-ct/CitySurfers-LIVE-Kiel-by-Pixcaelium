@@ -1,291 +1,4 @@
-### TripSearch-Stellen ###
---- @88851 ---
-t per Echtzeit, löst eine
-      Abwesenheits-Meldung der anderen Quelle keinen Alarm aus.</p>
-      <p><b>nah.sh</b> <span class="regsvc dnahsh">nah.sh</span> (rote LED): HAFAS-Auskunft der DB Regio Nord
-      (nahsh.hafas.cloud, offen per CORS): Echtzeit-Zugabfahrten rund um Kiel inklusive Fahrplan-Fallback
-      für die geplanten KVG-Fahrten, die deutschlandweite Verbindungs- und Stationssuche (TripSearch,
-      LocMatch) und die Ablaufeinheit für alle Fern-Stationen der App: Live-Daten soweit vorhanden,
-      sonst Fahrplan-Sollzeiten. Echtzeit-Vorlauf (gemessen 27.11.2026): nah.sh liefert
-      Echtzeit zu einer Abfahrt erst ab rund 90 Minuten vor ihrem Start (lückenhaft, teils
-      erst später); die Eichhörnchen-Ausfallprüfung läuft deshalb frühestens ab diesem Vorlauf.
-      Danke d
---- @745336 ---
-st wieder frei.");
-    }
-  });
-  document.body.appendChild(wrap);
-}
-document.addEventListener("keydown", e => {
-  if (e.key === "Escape") {
-    const d = document.getElementById("bigAssignDlg"); if (d) d.remove();
-    const d2 = document.getElementById("bigLongDlg"); if (d2) d2.remove();
-  }
-});
-
-
-// ---------- 🧭 Routenplanung: Start/Ziel wählen, Verbindungen über NAH.SH-HAFAS ----------
-// HAFAS-TripSearch (ver MUSS hier 1.94 sein, numF statt numTrips, kein gisFltrL!).
-// Dialog öffnet über den violetten Route-Knopf; Ergebnisse erscheinen im Route-Reiter.
-let routeTabActive = false;   // TRUE, wenn der aktive Reiter der Leiste ein Route-Reiter ist
-const routeTabs = [];         // parallele Route-Reiter: { uid, name, sel, cons, chosen, sub, err, loading, searched, searching }
-let routeActi
---- @826690 ---
- ≈ = Raum-Zeit-Prognose)">' + arrC.akt + '</span>' +
-      arrC.delay + arrCd +
-      '<span class="rtnamev">· an ' + escapeHtml(sec.to || "?") +
-        (lastLeg ? ' <span class="rtnsub">🏁 Ziel</span>' : "") + '</span>' +
-    '</div></div>';
-}
-// v1.6.27 (Timo, 26.11.2026): Verspaetung der ERSTEN Fahrt wirkt auf den Aufbruch.
-// Die Verbindung kennt die Verspaetung aus zwei Quellen: Echtzeit der TripSearch
-// (dep/depP-Differenz, in depAbsMs gegen depAbsMsP) und die Raum-Zeit-Beobachtung
-// der Fahrt (sztSecWatch, dieselbe Digest-Quelle wie die +/-Chips im Verlauf).
-// Effektiv zaehlt das MAXIMUM beider. Eine Verspaetung schiebt den Aufbruch
-// (erster Zubringer-Fussweg, Countdown im Kopf und Unter-Reiter) nach hinten;
-// der planmaessige Aufbruch bleibt als "sonst"-Fallback im Hinweis-Ch
---- @852397 ---
- b.n - a.n).slice(0, 3).map(it => it.key);
-  items.sort((a, b) => {
-    const ra = top.indexOf(a.key), rb = top.indexOf(b.key);
-    if (ra !== rb) { if (ra >= 0) return -1; if (rb >= 0) return 1; }
-    if (pos && a.lat != null && b.lat != null) return dist(pos, a) - dist(pos, b);
-    return String(a.label).localeCompare(String(b.label), "de");
-  });
-  return items;
-}
-// HAFAS-Aufruf mit ver 1.94 (TripSearch/LocMatch vertragen kein 1.68!)
-async function routeHafas(meth, req) {
-  const res = await apiFetch("db", DB_GATE, { method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ver: "1.94", lang: "deu", ext: null,
-      client: { id: "NAHSH", type: "WEB", name: "webapp", l: "vs_webapp" },
-      auth: { type: "AID", aid: "nahsh" }, svcReqL: [{ meth: met
---- @888608 ---
-n: gleiche Ankunft, spaeterer Start, kuerzere Dauer
-    c.dep = hhmmShift(c.dep, shift);
-    c.depP = hhmmShift(c.depP || c.dep, shift);
-    if (c.depAbsMs != null) c.depAbsMs = c.depAbsMs + shift * 60000;
-    if (c.depAbsMsP != null) c.depAbsMsP = c.depAbsMsP + shift * 60000;
-    c.dur = Math.max(0, (c.dur || 0) - shift);
-  }
-  return out;
-}
-
-function parseRoutePage(res, date) {   // eine NAH.SH-TripSearch-Antwort in Verbindungskarten übersetzen
-  const locL = (res.common && res.common.locL) || [];
-  const prodL = (res.common && res.common.prodL) || [];
-  const out = [];
-  for (const c of (res.outConL || [])) {
-    if (!c.secL || !c.secL.length) continue;
-    const secs = [];
-    let line = null, dir = null, hasBus = false;
-    let vWalk = true, vScoot = true;   // Zubringer-Filter: nur F
---- @953166 ---
-      if (c.depAbsMsP != null) n.depAbsMsP = c.depAbsMsP - dFirst * 60000;
-    }
-    if (dLast) {   // laengerer Ziel-Zubringer: spaeter da
-      n.arr = hhmmShift(c.arr, dLast); n.arrP = hhmmShift(c.arrP || c.arr, dLast);
-      if (c.arrAbsMs != null) n.arrAbsMs = c.arrAbsMs + dLast * 60000;
-    }
-    n.dur = (c.dur || 0) + dFirst + dLast;
-    out.push(n);
-  }
-  return out;
-}
-async function routeTripSearch() {   // v1.6.0: Router-Wahl; Alle (v1.6.22, bisher Auto) = alle passenden Router PARALLEL
-  await abgWait("start"); await abgWait("dest");
-  const dep = await routeResolve(routeSel.start);
-  const arr = await routeResolve(routeSel.dest);
-  const dc = routeCoordsOf(routeSel.start), ac = routeCoordsOf(routeSel.dest);
-  const bk = (routeSel && routeSel.backend) || "auto";
-  if (bk === "na
---- @956844 ---
-String((r.err && r.err.message) || r.err).indexOf("H9220") < 0) ||
-      settled.find(r => r.err);
-    throw (err && err.err) || new Error("Keine Verbindung gefunden.");
-  }
-  setLocNote("Alle Router parallel - Treffer je Router (Dubletten gefiltert): " + counts.join(", ") + ".");
-  return routeApplySort(merged);
-}
-async function routeNahshLoop(dep, arr, opts) {   // v1.5.5: der klassische NAH.SH-TripSearch (v1.6.15: opts.rail = Schienen-Filter fuer Bahnhof-Fallback)
-  let when = routeWhen();
-  let out = []; const seen = new Set(); const pool = [];
-  let prevMs = 0;
-  // NAH.SH liefert max. 6 Verbindungen pro Anfrage, Zubringer-Varianten (KISS/BIKE)
-  // belegen davon Plaetze. Bis ROUTE_CONS_GOAL (10) gueltige (gefilterte) Verbindungen
-  // gefunden sind, wird ab der letzten Abfahrt weiter
---- @958201 ---
-ver)
-    if (routeProd === "bus") req.jnyFltrL = [{ type: "PROD", mode: "INC", value: "32" }];     // nur Busse
-    else if (routeProd === "rail") req.jnyFltrL = [{ type: "PROD", mode: "INC", value: "31" }];   // nur Schienenverkehr
-    else if (opts && opts.rail) req.jnyFltrL = [{ type: "PROD", mode: "INC", value: "31" }];  // v1.6.15: Bahnhof-Fallback nur Zuege
-    const res = await routeHafas("TripSearch", req);
-    const pageCons = parseRoutePage(res, when.date);
-    if (!pageCons.length) break;
-    for (const c of pageCons) {
-      const sig = routeSig(c);
-      if (seen.has(sig)) continue;
-      seen.add(sig);
-      pool.push(c);   // Rohbestand: auch gefilterte Verbindungen liefern Fahrten fuer die Ketten-Synthese
-      if (routeMobLegOk(c) || (routeBike === "aus" && (c.vWalk || rou
---- @982132 ---
-uteGpsFill(sel, myPos);
-      if (rtRef) rtRef.sel[w] = Object.assign({}, sel);   // Reiter-Stand synchron halten
-    }
-  }
-  routeLoading = true; routeSearchErr = null; routeCons = [];
-  renderRoutePanel();
-  let cons = [], errMsg = null;
-  try {
-    const batch = async () => {   // v1.6.21: eine Suchrunde durch die gemeinsame Nachbearbeitungs-Pipeline
-      let b = routeZubringerFix((await routeTripSearch()) || [],
-        routeCoordsOf(routeSel.start), routeCoordsOf(routeSel.dest));   // v1.6.4: Aufbruch-Zubringer ergänzen (HAFAS-Snapping)
-      b = routeMobWalkUpgrade(b);   // v1.6.19: Fuss-Zubringer/Umstiege im Fahrrad-/Roller-Modus umrechnen (NAH.SH plant die nur zu Fuss)
-      b = routeMobFeetTrim(b);   // v1.6.25: kurze Rad-/Roller-Beine zurueck auf den Fussweg (Ausnahmen: Anschlus
---- @987543 ---
-T" + p2(d.getHours()) + ":" + p2(d.getMinutes()); };
-  const valOf = c => c && (c.depAbsMsP != null ? c.depAbsMsP : (c.depAbsMs != null ? c.depAbsMs : null));
-  let cons = [], errMsg = null;
-  const search = async () => {   // v1.6.74: eine Suchrunde ab routeSel.time durch die gemeinsame Pipeline
-    try { cons = routeAwayGoalDrop(routeMobFeetTrim(routeMobWalkUpgrade(routeZubringerFix((await routeTripSearch()) || [],
-      routeCoordsOf(routeSel.start), routeCoordsOf(routeSel.dest)))), routeCoordsOf(routeSel.dest)); }   // v1.6.4 wie routeRunSearch (+ v1.6.19 Beine im Modus, + v1.6.25 Fuss-Ruecktrim, + v1.6.24 Ziel-Entfernungs-Filter)
-    catch (e) { errMsg = String(e && e.message || e); cons = []; }
-  };
-  const fresh = [];   // v1.6.21: neue Treffer bekommen rtNew (leichte Farb-Hinterleg
-
-### svcResL-Stellen ###
---- @588601 ---
-ieben so nur ~8 Züge in 1,5 h übrig. Mit Filter
-  // liefert EINE Abfrage rund 10 h Züge (Anzeige: 6 h, mit „später“ seitenweise weiter).
-  const res = await dbFetch([{ meth: "StationBoard",
-    req: { type: "DEP", stbLoc: { lid: d.lid }, date, time,
-      jnyFltrL: [{ type: "PROD", mode: "INC", value: "31" }], maxJny: 100 } }]);
-  const out = res.svcResL && res.svcResL[0] && res.svcResL[0].res;
-  if (!out || !out.jnyL) return null;
-  const prodL = (out.common && out.common.prodL) || [];
-  const deps = [], platforms = {};
-  const seenJid = new Set();
-  const seenDep = new Map(); // "Ziel|Sollzeit" -> Index in deps
-  for (const j of out.jnyL) {
-    const prod = prodL[j.prodX] || {};
-    if ((
---- @588616 ---
- Züge in 1,5 h übrig. Mit Filter
-  // liefert EINE Abfrage rund 10 h Züge (Anzeige: 6 h, mit „später“ seitenweise weiter).
-  const res = await dbFetch([{ meth: "StationBoard",
-    req: { type: "DEP", stbLoc: { lid: d.lid }, date, time,
-      jnyFltrL: [{ type: "PROD", mode: "INC", value: "31" }], maxJny: 100 } }]);
-  const out = res.svcResL && res.svcResL[0] && res.svcResL[0].res;
-  if (!out || !out.jnyL) return null;
-  const prodL = (out.common && out.common.prodL) || [];
-  const deps = [], platforms = {};
-  const seenJid = new Set();
-  const seenDep = new Map(); // "Ziel|Sollzeit" -> Index in deps
-  for (const j of out.jnyL) {
-    const prod = prodL[j.prodX] || {};
-    if ((prod.cls || 0) 
---- @588634 ---
-ig. Mit Filter
-  // liefert EINE Abfrage rund 10 h Züge (Anzeige: 6 h, mit „später“ seitenweise weiter).
-  const res = await dbFetch([{ meth: "StationBoard",
-    req: { type: "DEP", stbLoc: { lid: d.lid }, date, time,
-      jnyFltrL: [{ type: "PROD", mode: "INC", value: "31" }], maxJny: 100 } }]);
-  const out = res.svcResL && res.svcResL[0] && res.svcResL[0].res;
-  if (!out || !out.jnyL) return null;
-  const prodL = (out.common && out.common.prodL) || [];
-  const deps = [], platforms = {};
-  const seenJid = new Set();
-  const seenDep = new Map(); // "Ziel|Sollzeit" -> Index in deps
-  for (const j of out.jnyL) {
-    const prod = prodL[j.prodX] || {};
-    if ((prod.cls || 0) >= 32) continue;  
---- @592011 ---
-(2, "0");
-}
-async function rsDepsNahsh(m) {   // Fallback: NAH.SH-StationBoard unter der bekannten lid
-  const { date, time } = dbNow();
-  const res = await dbFetch([{ meth: "StationBoard",
-    req: { type: "DEP", stbLoc: { lid: m.lid }, date, time,
-      jnyFltrL: [{ type: "PROD", mode: "INC", value: "511" }], maxJny: 100 } }]);
-  const out = res.svcResL && res.svcResL[0] && res.svcResL[0].res;
-  if (!out || !out.jnyL) return null;
-  const prodL = (out.common && out.common.prodL) || [];
-  const deps = [], seen = new Set();
-  for (const j of out.jnyL) {
-    const prod = prodL[j.prodX] || {};
-    const st = j.stbStop || {};
-    const tS = st.dTimeS, tR = st.dTimeR;
-    if (!tS && !tR) continu
---- @592026 ---
-nc function rsDepsNahsh(m) {   // Fallback: NAH.SH-StationBoard unter der bekannten lid
-  const { date, time } = dbNow();
-  const res = await dbFetch([{ meth: "StationBoard",
-    req: { type: "DEP", stbLoc: { lid: m.lid }, date, time,
-      jnyFltrL: [{ type: "PROD", mode: "INC", value: "511" }], maxJny: 100 } }]);
-  const out = res.svcResL && res.svcResL[0] && res.svcResL[0].res;
-  if (!out || !out.jnyL) return null;
-  const prodL = (out.common && out.common.prodL) || [];
-  const deps = [], seen = new Set();
-  for (const j of out.jnyL) {
-    const prod = prodL[j.prodX] || {};
-    const st = j.stbStop || {};
-    const tS = st.dTimeS, tR = st.dTimeR;
-    if (!tS && !tR) continue;
-    if (seen
---- @592044 ---
-Nahsh(m) {   // Fallback: NAH.SH-StationBoard unter der bekannten lid
-  const { date, time } = dbNow();
-  const res = await dbFetch([{ meth: "StationBoard",
-    req: { type: "DEP", stbLoc: { lid: m.lid }, date, time,
-      jnyFltrL: [{ type: "PROD", mode: "INC", value: "511" }], maxJny: 100 } }]);
-  const out = res.svcResL && res.svcResL[0] && res.svcResL[0].res;
-  if (!out || !out.jnyL) return null;
-  const prodL = (out.common && out.common.prodL) || [];
-  const deps = [], seen = new Set();
-  for (const j of out.jnyL) {
-    const prod = prodL[j.prodX] || {};
-    const st = j.stbStop || {};
-    const tS = st.dTimeS, tR = st.dTimeR;
-    if (!tS && !tR) continue;
-    if (seen.has(j.jid)) conti
---- @627241 ---
-);
-  const date = T.getFullYear() + p(T.getMonth() + 1) + p(T.getDate());
-  const time = p(T.getHours()) + p(T.getMinutes()) + p(T.getSeconds());
-  const res = await dbFetch([{ meth: "StationBoard",
-    req: { type: "DEP", stbLoc: { lid }, date, time,
-      jnyFltrL: [{ type: "PROD", mode: "INC", value: mask }], maxJny: 120 } }]);
-  const s0 = res.svcResL && res.svcResL[0];
-  if ((!s0 || (s0.err && s0.err !== "OK")) && res.err)
-    throw new Error("NAH.SH-Fehler " + (res.err || (s0 && s0.err)));
-  const out = s0 && s0.res;
-  if ((!out || !out.jnyL) && s0 && s0.err && s0.err !== "OK")
-    throw new Error("NAH.SH-Fehler " + s0.err);
-  if (!out || !out.jnyL) return [];
-  const prodL = (out.comm
---- @627256 ---
- = T.getFullYear() + p(T.getMonth() + 1) + p(T.getDate());
-  const time = p(T.getHours()) + p(T.getMinutes()) + p(T.getSeconds());
-  const res = await dbFetch([{ meth: "StationBoard",
-    req: { type: "DEP", stbLoc: { lid }, date, time,
-      jnyFltrL: [{ type: "PROD", mode: "INC", value: mask }], maxJny: 120 } }]);
-  const s0 = res.svcResL && res.svcResL[0];
-  if ((!s0 || (s0.err && s0.err !== "OK")) && res.err)
-    throw new Error("NAH.SH-Fehler " + (res.err || (s0 && s0.err)));
-  const out = s0 && s0.res;
-  if ((!out || !out.jnyL) && s0 && s0.err && s0.err !== "OK")
-    throw new Error("NAH.SH-Fehler " + s0.err);
-  if (!out || !out.jnyL) return [];
-  const prodL = (out.common && out.commo
-
-### outConL-Stellen ###
---- @888810 ---
-(c.dur || 0) - shift);
-  }
-  return out;
-}
-
+### parseRoutePage ###
 function parseRoutePage(res, date) {   // eine NAH.SH-TripSearch-Antwort in Verbindungskarten übersetzen
   const locL = (res.common && res.common.locL) || [];
   const prodL = (res.common && res.common.prodL) || [];
@@ -300,4 +13,228 @@ function parseRoutePage(res, date) {   // eine NAH.SH-TripSearch-Antwort in Verb
       const to = locL[sec.arr && sec.arr.locX] || {};
       if (sec.type === "JNY" && sec.jny) {
         const prod = prodL[sec.jny.prodX] || {};
-        let ln = String(prod.name
+        let ln = String(prod.name || "").trim();
+        if (/^Bus\s+/i.test(ln)) ln = ln.replace(/^Bus\s+/i, "");
+        line = ln; dir = sec.jny.dirTxt || "";
+        if ((prod.cls || 32) >= 32) hasBus = true;   // Bus-Klasse (32) gefahren
+        secs.push({ kind: "jny", line: ln, dir: dir, from: from.name, to: to.name,
+          jid: sec.jny.jid || "",   // fuer Expand: ganzer Lauf ueber JourneyDetails ladbar
+          dep: dbHHMM(sec.dep && (sec.dep.dTimeR || sec.dep.dTimeS)),
+          arr: dbHHMM(sec.arr && (sec.arr.aTimeR || sec.arr.aTimeS)),
+          depP: dbHHMM(sec.dep && sec.dep.dTimeS), arrP: dbHHMM(sec.arr && sec.arr.aTimeS),
+          depDelay: rtDiffMin(sec.dep && sec.dep.dTimeS, sec.dep && sec.dep.dTimeR),
+          arrDelay: rtDiffMin(sec.arr && sec.arr.aTimeS, sec.arr && sec.arr.aTimeR),
+          rail: (prod.cls || 32) < 32,   // Schiene: größerer GPS-Radius (250 m statt 75 m)
+          stops: (sec.jny.stopL || []).map(p => {
+            const lc = locL[p.locX] || {};
+            const crd = lc.crd || {};
+            return { name: lc.name || "?",
+              lat: crd.y != null ? crd.y / 1e6 : null,
+              lon: crd.x != null ? crd.x / 1e6 : null,
+              dS: dbHHMM(p.dTimeS), dR: dbHHMM(p.dTimeR),
+              aS: dbHHMM(p.aTimeS), aR: dbHHMM(p.aTimeR) };
+          }) });
+      } else {
+        // WALK/BIKE/KISS/... : Art UND Strecke mitnehmen (Distanz aus gis.dist;
+        // Dauer notfalls aus gis.dur, falls Abschnittszeiten fehlen)
+        const k = indKindOf(sec.type);
+        if (k !== "walk") vWalk = false;   // Auto/Taxi/Rufbus/Fahrrad: default ungueltig
+        if (k !== "walk" && k !== "bike") vScoot = false;   // mit Roller-Option zaehlt Leihfahrrad mit
+        secs.push({ kind: k, from: from.name, to: to.name,
+          fromLat: (from.crd && from.crd.y != null) ? from.crd.y / 1e6 : null,
+          fromLon: (from.crd && from.crd.x != null) ? from.crd.x / 1e6 : null,
+          toLat: (to.crd && to.crd.y != null) ? to.crd.y / 1e6 : null,
+          toLon: (to.crd && to.crd.x != null) ? to.crd.x / 1e6 : null,
+          distM: (sec.gis && sec.gis.dist != null) ? sec.gis.dist : null,
+          mins: hafasDiffMin(sec.dep && sec.dep.dTimeS, sec.arr && sec.arr.aTimeS) ||
+            hafasDurMin(sec.gis && sec.gis.dur) });
+      }
+    }
+    const depEff = c.dep && (c.dep.dTimeR || c.dep.dTimeS);
+    out.push({ dep: dbHHMM(depEff),
+      arr: dbHHMM(c.arr && (c.arr.aTimeR || c.arr.aTimeS)),
+      depP: dbHHMM(c.dep && c.dep.dTimeS), arrP: dbHHMM(c.arr && c.arr.aTimeS),
+      depAbsMs: hafasAbsMs(date, depEff),   // Abfahrt absolut (Echtzeit vor Plan): zaehlt xm / abgefahren
+      depAbsMsP: hafasAbsMs(date, c.dep && c.dep.dTimeS),   // Planzeit: Blaetter-/Identitaets-Marke
+      dur: hafasDurMin(c.dur), chg: c.chg || 0, line: line, dir: dir,
+      hasBus: hasBus, vWalk: vWalk, vScoot: vScoot, secs: secs });
+  }
+  return out;
+}
+const CHAIN_WALK_MAX_M = 600;   // selbst gebaute Umstiegsketten: Uebergang zwischen zwei Haltestellen hoechstens so weit
+const CHAIN_WAIT_MAX_MIN = 45;   // und nach dem Uebergang hoechstens so lange warten
+const CHAIN_TIE_MIN = 5;     // Kette erscheint nur, wenn sie hoechstens so viele Minuten nach der besten angezeigten Verbindung ankommt
+const CHAIN_MAX = 3;     // hoechstens so viele selbst gebaute Ketten zusaetzlich
+function routeChainSynth(pool, out) {   // Ketten-Synthese: mit Fahrt A bis Haltestelle X, zu Fuss zu Y, dort mit Fahrt B weiter
+  if (!pool.length || !out.length) return out;
+  let bestArr = null;
+  for (const c of out) {
+    const t = hhmmToMin(c.arr);
+    if (t != null && (bestArr == null || t < bestArr)) bestArr = t;
+  }
+  if (bestArr == null) return out;
+  const orgSigs = new Set(out.map(routeSig));
+  const res = [];
+  for (const A of pool) {
+    // A: Praefix vom Anfang bis zum LETZTEN Fahrt-Bein, nur Fusswege dazwischen; danach folgt der Ausstieg
+    let aIdx = -1;
+    for (let i = 0; i < A.secs.length; i++) if (A.secs[i].kind === "jny") aIdx = i;
+    if (aIdx < 0) continue;
+    let ok = true;
+    for (let i = 0; i <= aIdx; i++)
+      if (A.secs[i].kind !== "jny" && A.secs[i].kind !== "walk") ok = false;   // Taxi/Rufbus/Rad im Praefix: keine Kette
+    if (!ok) continue;
+    const aJny = A.secs[aIdx], aStops = aJny.stops || [];
+    const aStop = aStops[aStops.length - 1];
+    if (!aStop || aStop.lat == null || aStop.lon == null) continue;
+    const tA = hhmmToMin(aJny.arr);   // Echtzeit vor Plan
+    if (tA == null) continue;
+    for (const B of pool) {
+      // B: erstes Fahrt-Bein = Einstieg, Zubringer davor faellt weg, danach nur Fuss-/Fahrten-Beine
+      if (B === A) continue;
+      let bIdx = -1;
+      for (let i = 0; i < B.secs.length; i++) if (B.secs[i].kind === "jny") { bIdx = i; break; }
+      if (bIdx < 0) continue;
+      let bad = false;
+      for (let i = bIdx; i < B.secs.length; i++) {
+        const k = B.secs[i].kind;
+        if (k !== "jny" && k !== "walk") bad = true;   // Taxi/Rufbus/Rad im Rest: keine Kette
+      }
+      if (bad) continue;
+      const bJny = B.secs[bIdx], bStops = bJny.stops || [];
+      const bStop = bStops[0];
+      if (!bStop || bStop.lat == null || bStop.lon == null) continue;
+      let same = false;
+      for (let i = 0; i <= aIdx; i++) if (A.secs[i].jid && A.secs[i].jid === bJny.jid) same = true;
+      if (same) continue;   // Einstieg waere dieselbe Fahrt wie im Praefix
+      const tB = hhmmToMin(bJny.dep);
+      if (tB == null) continue;
+      let gap = tB - tA;
+      if (gap < 0) gap += 1440;   // Mitternacht-Umbruch des Uebergangs
+      const walkM = Math.round(dist({ lat: aStop.lat, lon: aStop.lon }, { lat: bStop.lat, lon: bStop.lon }) * FLAT_AIR_FACTOR);
+      const wMin = footMin(walkM);
+      if (!walkM || wMin == null) continue;
+      if (walkM < 30 || walkM > CHAIN_WALK_MAX_M) continue;   // Uebergangs-Budget: laenger als 600 m ist kein sinnvoller Uebergang mehr
+      if (gap < wMin + 2) continue;   // Uebergang nicht sicher erreichbar
+      if (gap - wMin > CHAIN_WAIT_MAX_MIN) continue;
+      const tArr = hhmmToMin(B.arr);
+      if (tArr == null) continue;
+      if (tArr - bestArr > CHAIN_TIE_MIN) continue;   // deutlich spaeter als alles Angezeigte: keine eigene Karte
+      const walkSec = { kind: "walk", from: aStop.name, to: bStop.name,
+        fromLat: aStop.lat, fromLon: aStop.lon, toLat: bStop.lat, toLon: bStop.lon,
+        distM: walkM, mins: wMin,
+        sfx: "\u00dcbergang von der App gebaut (NAH.SH bietet diese Kette nicht an): " + walkM + " m Fu\u00dfweg, " + (gap - wMin) + " min Wartezeit an der Anschluss-Haltestelle" };
+      const clone = s => s.kind === "jny" ? { ...s, stops: (s.stops || []).slice() } : { ...s };
+      // Klonen! routeRideTrim arbeitet direkt auf den Abschnitts-Objekten weiter;
+      // geteilte Objekte wuerden die Original-Verbindungen (Pool) mitveraendern.
+      const secs = A.secs.slice(0, aIdx + 1).map(clone)
+        .concat([walkSec], B.secs.slice(bIdx).map(clone));
+      let line = null, dir = "", hasBus = false, nj = 0;
+      for (const s of secs) if (s.kind === "jny") { nj++; line = s.line; dir = s.dir || ""; if (!s.rail) hasBus = true; }
+      let dur = hhmmToMin(B.arr) - hhmmToMin(A.dep);
+      if (dur < 0) dur += 1440;
+      const m = { dep: A.dep, depP: A.depP, arr: B.arr, arrP: B.arrP,
+        depAbsMs: A.depAbsMs, depAbsMsP: A.depAbsMsP,
+        dur: dur, chg: nj - 1, line: line, dir: dir, hasBus: hasBus,
+        vWalk: true, vScoot: true, secs: secs };
+      const sig = routeSig(m);
+      if (orgSigs.has(sig)) continue;
+      let dup = false;
+      for (const r of res) if (routeSig(r) === sig) dup = true;
+      if (dup) continue;
+      res.push(m);
+    }
+  }
+  if (!res.length) return out;
+  res.sort((a, b) => hhmmToMin(a.arr) - hhmmToMin(b.arr));
+  return out.concat(res.slice(0, CHAIN_MAX));
+}
+function routeWalkAdoptOk(c) {   // Fuss-Modus: Nur Walk/Bike-Zubringer uebernehmbar?
+  let bike = false, firstJny = -1, lastJny = -1;
+  for (let i = 0; i < c.secs.length; i++) {
+    const k = c.secs[i].kind;
+    if (k === "jny") { if (firstJny < 0) firstJny = i; lastJny = i; continue; }
+    if (k === "bike") { if (c.secs[i].distM == null) return false; bike = true; }
+    else if (k !== "walk") return false;   // KISS (Taxi/Rufbus) und Alles Sonstige: draussen
+  }
+  if (!bike) return false;   // nur echte Rad-Zubringer
+  // Rad-Bein MITTEN zwischen zwei Fahrten: Das Umstiegs-Fenster ist nur fuer das
+  // Rad geplant (Fussweg waere laenger und Risiko) - solche Verbindungen bleiben draussen.
+  if (firstJny >= 0)
+    for (let i = firstJny; i <= lastJny; i++) if (c.secs[i].kind === "bike") return false;
+  return true;
+}
+function routeWalkAdopt(out) {   // Fuss-Modus: Rad-Zubringer als Fussweg rechnen statt verwerfen
+  for (const c of out) {
+    if (c.vWalk || !routeWalkAdoptOk(c)) continue;
+    let firstJny = -1, lastJny = -1;
+    for (let i = 0; i < c.secs.length; i++)
+      if (c.secs[i].kind === "jny") { if (firstJny < 0) firstJny = i; lastJny = i; }
+    let dFirst = 0, dLast = 0;
+    for (let i = 0; i < c.secs.length; i++) {
+      const sc = c.secs[i];
+      if (sc.kind !== "bike") continue;
+      const oldMins = sc.mins || 0;
+      sc.mins = footMin(sc.distM);   // 5 km/h - konservativ wie jeder Fussweg
+      const delta = (sc.mins || 0) - oldMins;
+      sc.kind = "walk";
+      const txt = "Fahrradstrecke als Fußweg (NAH.SH plant hier ein Rad: " + sc.distM + " m)";
+      sc.sfx = sc.sfx ? txt + " \u00b7 " + sc.sfx : txt;
+      if (firstJny < 0) {   // gar keine Fahrt: erstes Vor-verschiebt Abfahrt, letztes die Ankunft
+        if (i === 0) dFirst += delta;
+        if (i === c.secs.length - 1) dLast += delta;
+      } else {
+        if (i < firstJny) dFirst += delta;   // Zubringer AM ANFANG: frueher losgehen
+        if (i > lastJny) dLast += delta;   // Zubringer AM ENDE: spaeter da
+      }
+    }
+    if (dFirst) {
+      c.dep = hhmmShift(c.dep, -dFirst); c.depP = hhmmShift(c.depP, -dFirst);
+      if (c.depAbsMs != null) c.depAbsMs -= dFirst * 60000;
+      if (c.depAbsMsP != null) c.depAbsMsP -= dFirst * 60000;
+    }
+    if (dLast) { c.arr = hhmmShift(c.arr, dLast); c.arrP = hhmmShift(c.arrP, dLast); }
+    c.dur += dFirst + dLast;
+    c.vWalk = true;
+  }
+  return out;
+}
+// ---------- v1.5.5: Regionen-Weiche der
+### routeNahshLoop-Anfang ###
+function routeNahshLoop(dep, arr, opts) {   // v1.5.5: der klassische NAH.SH-TripSearch (v1.6.15: opts.rail = Schienen-Filter fuer Bahnhof-Fallback)
+  let when = routeWhen();
+  let out = []; const seen = new Set(); const pool = [];
+  let prevMs = 0;
+  // NAH.SH liefert max. 6 Verbindungen pro Anfrage, Zubringer-Varianten (KISS/BIKE)
+  // belegen davon Plaetze. Bis ROUTE_CONS_GOAL (10) gueltige (gefilterte) Verbindungen
+  // gefunden sind, wird ab der letzten Abfahrt weitergeblaettert (max. 10 Seiten,
+  // nur bei Abfahrtssuche; Ankunftssuche wuerde rueckwaerts muessen).
+  for (let page = 0; page < 10; page++) {
+    const req = { depLocL: [{ type: dep.locType, lid: dep.lid }],
+      arrLocL: [{ type: arr.locType, lid: arr.lid }],
+      outDate: when.date, outTime: when.time,
+      numF: 6, getPasslist: true, getPolyline: false };   // Passlist: Haltestellen je Abschnitt fuer den ausklappbaren Verlauf
+    if (routeArr) req.outFrwd = false;   // Ankunftssuche: rueckwaerts ab der Zeit (Feldname mit d! outFrw crasht den Server)
+    if (routeProd === "bus") req.jnyFltrL = [{ type: "PROD", mode: "INC", value: "32" }];     // nur Busse
+    else if (routeProd === "rail") req.jnyFltrL = [{ type: "PROD", mode: "INC", value: "31" }];   // nur Schienenverkehr
+    else if (opts && opts.rail) req.jnyFltrL = [{ type: "PROD", mode: "INC", value: "31" }];  // v1.6.15: Bahnhof-Fallback nur Zuege
+    const res = await routeHafas("TripSearch", req);
+    const pageCons = parseRoutePage(res, when.date);
+    if (!pageCons.length) break;
+    for (const c of pageCons) {
+      const sig = routeSig(c);
+      if (seen.has(sig)) continue;
+      seen.add(sig);
+      pool.push(c);   // Rohbestand: auch gefilterte Verbindungen liefern Fahrten fuer die Ketten-Synthese
+      if (routeMobLegOk(c) || (routeBike === "aus" && (c.vWalk || routeWalkAdoptOk(c))))
+        out.push(c);   // Zubringer-Filter v1.6.15: Schalter-Modi; ist Fahrrad aus, wandeln Rad-Beine in Fusswege um
+    }
+    if (routeArr) break;   // Ankunftssuche: nicht blaettern
+    let maxMs = 0;
+    for (const c of pageCons) if (c.depAbsMsP != null && c.depAbsMsP > maxMs) maxMs = c.depAbsMsP;
+    // v1.6.18: Fruehstopp nur bei ZIELZAHL + Start-Vielfalt (mindestens
+    // ROUTE_DIV_STARTS verschiedene erste Fahrten), sonst weiterblaettern,
+    // damit auch spaehere bzw. naehere Einstiege mit einsammelt werden.
+    if ((out.length >= ROUTE_CONS_GOAL && routeDivStartsOf(out) >= ROUTE_DIV_STARTS) || maxMs <= prevMs) break;   // genug und vielfaeltig, oder kein Fortschritt
+    prevMs = maxMs;
+    await new Promise(r => setTimeout(r,
