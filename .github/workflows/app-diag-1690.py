@@ -13,6 +13,20 @@ try:
         out.append(s[m.start():m.start()+span])
         out.append("")
     dump("hafasJidDateFn", r"function hafasJidDate", 1400)
+    dump("TripSearch-Verwendungen", r"meth: \\"TripSearch\\"", 4000)
+    out.append("### TripSearch-Stellen ###")
+    for m in re.finditer(r"TripSearch", s):
+        a = max(0, m.start()-300)
+        out.append("--- @"+str(m.start())+" ---")
+        out.append(s[a:m.start()+300])
+    dump("rsNahshConn-Builder", r"function rsNahshConnOf|function rsConnOf|function nahshConnOf", 7000)
+    out.append("### depAbsMs-Zuweisungen im rs-Bereich ###")
+    for m in re.finditer(r"depAbsMs(?!P) *=", s):
+        a = max(0, m.start()-220)
+        seg = s[a:m.start()+120]
+        if "hafas" in seg or "rs" in seg or "jid" in seg or "conn" in seg.lower():
+            out.append("--- @"+str(m.start())+" ---")
+            out.append(seg)
     # alle Verwendungsstellen
     out.append("### hafasJidDate-Verwendungen ###")
     for m in re.finditer(r"hafasJidDate", s):
