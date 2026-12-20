@@ -1,0 +1,40 @@
+{
+ "steps": [
+  {
+   "step": "cdate",
+   "detail": "applied"
+  },
+  {
+   "step": "cdate2",
+   "detail": "applied"
+  },
+  {
+   "step": "verline",
+   "detail": "applied"
+  },
+  {
+   "step": "stand",
+   "detail": "applied"
+  },
+  {
+   "step": "gradle-code",
+   "detail": "applied"
+  },
+  {
+   "step": "gradle-name",
+   "detail": "applied"
+  },
+  {
+   "step": "write",
+   "detail": "index.html 1262686 -> 1263646 Zeichen"
+  },
+  {
+   "step": "node-check",
+   "detail": "1 Bloecke, 0 Fehler"
+  }
+ ],
+ "ok": true,
+ "ts": 1797806099.6057167,
+ "index_bytes": 1273820,
+ "index_md5": "f82486f165a84bb89383f14c275f833f"
+}
