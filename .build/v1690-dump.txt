@@ -1,0 +1,95 @@
+### hafasJidDateFn ###
+function hafasJidDate(jid, fallback) {
+  const m = String(jid || "").match(/(\d{2})(\d{2})(\d{4})$/);
+  return m ? (m[3] + m[2] + m[1]) : fallback;
+}
+// NAH.SH-Abfahrtstafel ab einem beliebigen Zeitpunkt (auch zurückliegend):
+// rohe Einträge mit absoluter Abfahrtszeit in ms. mask: 31 = Schiene, 32 = Bus.
+// Wirft bei API-Fehlern (z. B. HAMM-Rate-Limit), damit Aufrufer „fehlgeschlagen“
+// von „wirklich keine Abfahrten“ unterscheiden können.
+async function nahshBoardEntries(lid, T, mask) {
+  const p = x => String(x).padStart(2, "0");
+  const date = T.getFullYear() + p(T.getMonth() + 1) + p(T.getDate());
+  const time = p(T.getHours()) + p(T.getMinutes()) + p(T.getSeconds());
+  const res = await dbFetch([{ meth: "StationBoard",
+    req: { type: "DEP", stbLoc: { lid }, date, time,
+      jnyFltrL: [{ type: "PROD", mode: "INC", value: mask }], maxJny: 120 } }]);
+  const s0 = res.svcResL && res.svcResL[0];
+  if ((!s0 || (s0.err && s0.err !== "OK")) && res.err)
+    throw new Error("NAH.SH-Fehler " + (res.err || (s0 && s0.err)));
+  const out = s0 && s0.res;
+  if ((!out || !out.jnyL) && s0 && s0.err && s0.err !== "OK")
+    throw new Error("NAH.SH-Fehler " + s0.err);
+  if (!out || !out.jnyL) return [];
+  const prodL = (out.common && out.common.prodL) || [];
+  const list = [];
+  for (const j of out.jnyL) {
+    const prod = prodL[j.prodX] || {};
+    const st = j.stbStop || {};
+    const tS 
+
+### hafasJidDate-Verwendungen ###
+--- Stelle @626364 ---
+riebstag
+// vom Anfragedatum abweicht – ihre Zeit ist relativ zum BETRIEBSTAG aus der jid zu
+// lesen. Mit dem Anfragedatum gerechnet erscheinen Busse von morgen früh als
+// „heute früh“ (8–16 h in der Vergangenheit) und sprengen das „früher“-Paging.
+function hafasJidDate(jid, fallback) {
+  const m = String(jid || "").match(/(\d{2})(\d{2})(\d{4})$/);
+  return m ? (m[3] + m[2] + m[1]) : fallback;
+}
+// NAH.SH-Abfahrtstafel ab einem beliebigen Zeitpunkt (auch zurückliegend):
+// rohe Einträge mit absoluter Abfahrtszeit
+--- Stelle @627833 ---
+ prodL = (out.common && out.common.prodL) || [];
+  const list = [];
+  for (const j of out.jnyL) {
+    const prod = prodL[j.prodX] || {};
+    const st = j.stbStop || {};
+    const tS = st.dTimeS || st.dTimeR;
+    if (!tS) continue;
+    const absMs = hafasAbsMs(hafasJidDate(j.jid, date), tS);
+    if (absMs == null) continue;
+    const nm = String(prod.name || "").replace(/^Bus\s+/i, "").trim();
+    // Bus-/Bahnsteig aus dem Board mitnehmen (HAFAS-Felder dPlatF/dPlatR bzw.
+    // dPltfS als Objekt mit txt): Geplante u
+
+### routePastJumpInit ###
+routePastJumpMin = 10;   // v1.6.74: aktueller Rueckwaerts-Suchsprung (Minuten vor dem fruehesten Treffer), wird nach jedem Klick nachgemessen
+const ROUTE_MISSED_WINDOW_MS = 3 * 3600000;   // v1.6.71: "Zeige nicht erreichbare" zeigt nur frisch Verpasstes (bis zu 3 h hinter jetzt)
+function routeLatestStartMs(c) {   // v1.6.71: spaetester moeglicher Aufbruch, INKLUSIVE der fuehrenden Zubringer-Wege vor der ersten Fahrt
+  if (!c || c.depAbsMs == null) return null;
+  let fj = null, lead = 0;
+  for (const s of (c.secs || [])) {
+    if (!s) break;
+    if (s.kind === "jny") { fj = s; break; }
+    lead += Math.max(0, s.mins || 0);   // Summe der Wege vor der ersten Fahrt (Fuss/Rad/Roller)
+  }
+  if (!fj || lead <= 0) return c.depAbsMs;   // keine fuehrenden Wege: Aufbruch = Abfahrtszeit
+  const bMs = hhmmAbsMs(fj.dep || fj.depP);   // Abfahrt der ersten Fahrt, absolut
+  if (bMs == null) return c.depAbsMs;
+  return Math.min(c.depAbsMs, bMs - Math.min(lead, 240) * 60000);   // nimmt automatisch die ehrlichere der beiden Zeit-Semantiken (Bahnhof/delfi tragen den Zubringer schon in depAbsMs, NAH.SH-Adressen oft nicht)
+}
+function routeMissedRecent(c) {   // v1.6.71: zaehlt nur als "nicht erreich
+
+### ROUTE_PAST-Konstanten ###
+ROUTE_PAST_BATCH = 5
+ROUTE_PAST_JUMP_MAX_MIN = 240
+### hafasAbsMsFn ###
+function hafasAbsMs(date, t) {
+  if (!t) return null;
+  const s = String(t);
+  const s6 = (s.length > 6 ? s.slice(-6) : s).padStart(6, "0");
+  const day = s.length > 6 ? (parseInt(s.slice(0, s.length - 6), 10) || 0) : 0;
+  const y = parseInt(date.slice(0, 4), 10), mo = parseInt(date.slice(4, 6), 10), d = parseInt(date.slice(6, 8), 10);
+  if (!y || !mo || !d) return null;
+  const h = parseInt(s6.slice(0, 2), 10) || 0;   // Stunden > 23 = Überlauf in den Folgetag
+  const dt = new Date(y, mo - 1, d, h % 24, parseInt(s6.slice(2, 4), 10) || 0, parseInt(s6.slice(4, 6), 10) || 0);
+  dt.setDate(dt.getDate() + day + Math.floor(h / 24));
+  return dt.getTime();
+}
+// Betriebstag aus der NAH.SH-jid (endet auf TTMMJJJJ, z. B. „1|19685|1|100|16112026“):
+// Abfahrten nach Mitternacht tragen KEINEN Tagesoffset-Präfix, wenn ihr Betriebstag
+// vom Anfragedatum abweicht – ihre Zeit ist relativ zum BETRIEBSTAG aus der jid zu
+// lesen. Mit dem Anfragedatum gerechnet erscheinen Busse von morgen früh als
+// „
