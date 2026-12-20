@@ -1,0 +1,16 @@
+name: App-Patch v1.6.90
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/app-patch-1690.yml']
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 .github/workflows/app-patch-1690.py
+      - name: Ergebnis melden
+        if: always()
+        run: cat .build/v1690-report.json || true
