@@ -10,4 +10,4 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: python3 .github/workflows/app-diag-1690.py  # retry 2
+      - run: python3 .github/workflows/app-diag-1690.py  # retry 3
