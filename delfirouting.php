@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 /**
- * delfirouting.php - v0.2.30
+ * delfirouting.php - v0.2.31
  * Eigenes deutschlandweites OEPNV-Routing (Tuer zu Tuer) aus DELFI-Fahrplandaten.
  * Primaerquelle ist das DODP-Gesamtdeutschland-Zip (opendata-oepnv.de,
  * Soll-Daten bis ca. 31.3.2027, einmaliger Vollbau mit 128-Tage-Bitmasken je
@@ -11,6 +11,18 @@ declare(strict_types=1);
  * Zubringer-/Ziellaeufe OSRM-geroutet (FOSSGIS, Fallback Luftlinie 1,3x mit
  * 5 km/h), Modi &vm=walk|bike|ebike|scoot (17/22/18 km/h, +2 min Handhabung).
  *
+ * v0.2.31 Zug-Label per Typ-Praefix + relbl=1 (22.12.2026, Timo-Datenfund):
+ *   DODP codiert Fernverkehr als per-Nummern-Routen: route_short_name nur
+ *   die Zugnummer (z.B. 162300_101 = 28 Richtung Muenchen Hbf), Long-Name
+ *   LEER, Typ 101/102; daneben existieren per-Zug-Routen mit short_name
+ *   "ICE". trip_short_name ist unbrauchbar (opake Codes wie 078968). Der
+ *   v0.2.27-Fix (Buchstaben-Long-Name) trifft daher ins Leere. NEU:
+ *   Numerische Route-Short-Names der Typen 101/102 bekommen den Praefix
+ *   aus DFR_TRAIN_PRE (101 -> ICE, 102 -> IC), also "ICE 28"; numerische
+ *   Busse (Typ 3) und Alpha-Labels bleiben unberuehrt. (1) Beide
+ *   Routes-Import-Pfade schreiben den Praefix gleich mit. (2) NEU CLI-Modus
+ *   relbl=1: baut NUR trline.bin des aktiven DODP-Indexes neu (routes.tsv
+ *   Label+Typ + trips.tsv, tmp + atomarer rename), KEIN dritter Vollbau.
  * v0.2.30 Import-Haertung (21.12.2026, Timo-Fund: import=1 ohne frisches
  *   DODP-Zip lief in den Free-Failsafe-Zweig, die gtfs.de-Feeds liefen
  *   nicht, stops.tsv entstand nie, und die trans-Phase crashte mit
@@ -457,7 +469,7 @@ declare(strict_types=1);
  * PHP pack:route N/V/n/v/P/g == Python struct '>I'/'<I'/'<H'/'<Q'/'<f'.
  */
 
-const DFR_V          = 'delfirouting 0.2.30';
+const DFR_V          = 'delfirouting 0.2.31';
 const DFR_TT_URL     = '';            /* DODP opendata-oepnv.de-Link (spaeter) */
 const DFR_RT_URL     = 'https://realtime.gtfs.de/realtime-free.pb';
 const DFR_DODP_FRESH = 1814400;       /* DODP-Zip zaehlt 21 Tage als frisch */
@@ -468,6 +480,7 @@ const DFR_FEEDS      = [
     'nv' => 'https://download.gtfs.de/germannv_free/latest.zip',
 ];
 const DFR_RC_TTL    = 600;   /* v0.2.29: Ergebnis-Cache-TTL (s); fehlte seit v0.2.18 und warf in get/put */
+const DFR_TRAIN_PRE = ['101' => 'ICE', '102' => 'IC'];   /* v0.2.31: Praefix fuer numerische Zug-Routen-Namen */
 const DFR_STAT_TTL  = 71400;   /* Sekunden: Index gilt ~19,8 h */
 const DFR_BUDGET_S  = 18;      /* warm: Budget einer Bau-Runde */
 const DFR_IMPORT_S  = 900;     /* import: Budget eines Cron-Slots */
@@ -1002,6 +1015,9 @@ function dfr_build(int $budgetS): array {
                     $line = $l2n;
                 }
                 if ($line === '') $line = $l2n;
+                if ($line !== '' && ctype_digit($line) && isset(DFR_TRAIN_PRE[$ty])) {
+                    $line = DFR_TRAIN_PRE[$ty] . ' ' . $line;   /* v0.2.31: ICE 28 statt 28 (Typ-Praefix) */
+                }
                 $line = str_replace("\t", ' ', mb_substr($line, 0, 60));
                 fwrite($fRoutes, $ri . "\t" . $line . "\t" . $ty . "\n");
                 $rlines2[$ri] = true;
@@ -1662,6 +1678,9 @@ function dfr_build_dodp(string $zipPath, int $zipMtime, int $tEnd): array {
                     $line = $l2n;
                 }
                 if ($line === '') $line = $l2n;
+                if ($line !== '' && ctype_digit($line) && isset(DFR_TRAIN_PRE[$ty])) {
+                    $line = DFR_TRAIN_PRE[$ty] . ' ' . $line;   /* v0.2.31: ICE 28 statt 28 (Typ-Praefix) */
+                }
                 $line = str_replace("\t", ' ', mb_substr($line, 0, 60));
                 fwrite($fRoutes, $ri . "\t" . $line . "\t" . $ty . "\n");
                 $have[$ri] = 1;
@@ -3147,6 +3166,82 @@ function dfr_probe(): array {
         'sapi' => PHP_SAPI, 'mem' => @ini_get('memory_limit')];
 }
 
+/** v0.2.31: trline.bin des AKTIVEN DODP-Indexes neu labeln, OHNE Vollbau.
+ *  DODP codiert Zuege als per-Nummern-Routen (short_name nur die Nummer,
+ *  long leer, Typ 101/102); erst der Typ-Praefix macht daraus "ICE 28".
+ *  relbl streamt routes.tsv (Label+Typ) und trips.tsv (nr, trip_id, rid)
+ *  und schreibt trline.bin neu (tmp + atomarer rename). CLI-only, ca. 1-2
+ *  Minuten, Index bleibt durchgehend lesbar (lesende Prozesse halten den
+ *  alten Handle bis zum Ende; der Rename ist atomar). */
+function dfr_relbl(): array {
+    $t0 = microtime(true);
+    $ix = dfr_idx();
+    if ($ix->dir === '' || $ix->src !== 'dodp') {
+        return ['ok' => false, 'code' => 'nodata', 'v' => DFR_V,
+            'msg' => 'Kein DODP-Index aktiv.'];
+    }
+    $idir = $ix->dir;
+    if (!is_file($idir . '/routes.tsv') || !is_file($idir . '/trips.tsv')
+        || !is_file($idir . '/trline.bin')) {
+        return ['ok' => false, 'code' => 'nodata', 'v' => DFR_V,
+            'msg' => 'Index unvollstaendig (routes.tsv/trips.tsv/trline.bin).'];
+    }
+    $rl = [];                        /* route_id => [label, typ] */
+    $fq = @fopen($idir . '/routes.tsv', 'rb');
+    if ($fq === false) {
+        return ['ok' => false, 'code' => 'nodata', 'v' => DFR_V,
+            'msg' => 'routes.tsv nicht lesbar.'];
+    }
+    while (($ln = fgets($fq, 65536)) !== false) {
+        $t = explode("\t", rtrim($ln, "\n"));
+        if (count($t) >= 3) $rl[$t[0]] = [$t[1], trim($t[2])];
+        elseif (count($t) === 2) $rl[$t[0]] = [$t[1], ''];
+    }
+    fclose($fq);
+    $tmp = $idir . '/trline.bin.tmp';
+    $fw = @fopen($tmp, 'wb');
+    if ($fw === false) {
+        return ['ok' => false, 'code' => 'nodata', 'v' => DFR_V,
+            'msg' => 'trline.bin.tmp nicht schreibbar (Rechte/Platte?).'];
+    }
+    $fr = @fopen($idir . '/trips.tsv', 'rb');
+    if ($fr === false) {
+        fclose($fw); @unlink($tmp);
+        return ['ok' => false, 'code' => 'nodata', 'v' => DFR_V,
+            'msg' => 'trips.tsv nicht lesbar.'];
+    }
+    $nTrips = 0; $nChg = 0;
+    while (($ln = fgets($fr, 65536)) !== false) {
+        $t = explode("\t", rtrim($ln, "\n"));
+        if (count($t) < 3) continue;
+        $lb = isset($rl[$t[2]]) ? $rl[$t[2]][0] : '';
+        if ($lb !== '' && ctype_digit($lb) && isset($rl[$t[2]][1])
+            && isset(DFR_TRAIN_PRE[$rl[$t[2]][1]])) {
+            $lb = DFR_TRAIN_PRE[$rl[$t[2]][1]] . ' ' . $lb;
+            $nChg++;
+        }
+        $b = substr($lb, 0, 31);
+        fwrite($fw, $b . str_repeat("\0", 32 - strlen($b)));
+        $nTrips++;
+    }
+    fclose($fr); fclose($fw);
+    clearstatcache();
+    if ((int)@filesize($tmp) !== $nTrips * 32) {
+        @unlink($tmp);
+        return ['ok' => false, 'code' => 'fatal', 'v' => DFR_V,
+            'msg' => 'Groessen-Check fehlgeschlagen, trline unveraendert.'];
+    }
+    if (!@rename($tmp, $idir . '/trline.bin')) {
+        @unlink($tmp);
+        return ['ok' => false, 'code' => 'nodata', 'v' => DFR_V,
+            'msg' => 'Rename auf trline.bin fehlgeschlagen.'];
+    }
+    return ['ok' => true, 'v' => DFR_V, 'phase' => 'done',
+        'trips' => $nTrips, 'relabeled' => $nChg,
+        'trline_bytes' => $nTrips * 32,
+        'ms' => (int)round((microtime(true) - $t0) * 1000)];
+}
+
 /** v0.2.5: Tiefen-Diagnose des Tagesindex (?diag=1). Liefert Beweise aus dem
  *  fertigen Index, wenn Suchanfragen keine Fahrten finden: (1) wie viele
  *  Fahrten im tripday-Bitmap fuer DEN heutigen dayIdx aktiv sind (Strom in
@@ -3972,6 +4067,7 @@ function dfr_rc_put(string $k, array $out): void {
     elseif (isset($q['probe'])) $mode = 'probe';
     elseif (isset($q['diag'])) $mode = 'diag';
     elseif (isset($q['trip'])) $mode = 'trip';   /* v0.2.11: ganzer Lauf einer Fahrt */
+    elseif (isset($q['relbl'])) $mode = 'relbl';   /* v0.2.31: trline neu labeln (CLI) */
     elseif (isset($q['stopsearch']) || isset($q['stopnear']) || isset($q['stopcatalog']))
         $mode = 'stopcat';   /* v0.2.23: Stop-Katalog (Issue #1), kein Routing */
     elseif (isset($q['dep']) && !isset($q['from']) && !isset($q['to']))
@@ -4028,6 +4124,13 @@ function dfr_rc_put(string $k, array $out): void {
                     'msg' => 'Noch kein Tagesindex. Erst import=1 bzw. warm=1 ausfuehren.']);
             }
             dfr_out(dfr_dep_out($ixD, $q));
+        case 'relbl':   /* v0.2.31: Zug-Label des aktiven Index ohne Vollbau */
+            if (!$cli) {
+                dfr_out(['ok' => false, 'code' => 'clionly',
+                    'msg' => 'relbl ist nur per CLI/Cron erlaubt (php ...delfirouting.php relbl=1).']);
+            }
+            @ini_set('memory_limit', '1024M');
+            dfr_out(dfr_relbl());
         case 'stopcat':   /* v0.2.23: Issue #1 */
             $ixC = dfr_idx();
             if ($ixC->dir === '') {
@@ -4041,7 +4144,7 @@ function dfr_rc_put(string $k, array $out): void {
                 dfr_query_run($q);
             }
             dfr_out(['ok' => false, 'code' => 'params',
-                'msg' => 'Parameter: from=lat,lon to=lat,lon dep|time=HH:MM day=JJJJMMTT walk=200..5000 limit=1..8 vm=walk|bike|ebike|scoot dbg=1 | probe=1 | warm=1 | trip=<TripNr> | stopsearch=<name>&limit=1..50 | stopnear=lat,lon&r=50..5000&limit=1..50 | stopcatalog=lat,lon|stopnr=<nr>&days=1..N&lines=22,81&destination=lat,lon']);
+                'msg' => 'Parameter: from=lat,lon to=lat,lon dep|time=HH:MM day=JJJJMMTT walk=200..5000 limit=1..8 vm=walk|bike|ebike|scoot dbg=1 | probe=1 | warm=1 | trip=<TripNr> | stopsearch=<name>&limit=1..50 | stopnear=lat,lon&r=50..5000&limit=1..50 | stopcatalog=lat,lon|stopnr=<nr>&days=1..N&lines=22,81&destination=lat,lon | relbl=1 (CLI)']);
     }
     } catch (Throwable $e) {
         dfr_out(['ok' => false, 'code' => 'fatal',
