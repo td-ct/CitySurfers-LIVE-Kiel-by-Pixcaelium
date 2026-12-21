@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 /**
- * delfirouting.php - v0.2.32
+ * delfirouting.php - v0.2.33
  * Eigenes deutschlandweites OEPNV-Routing (Tuer zu Tuer) aus DELFI-Fahrplandaten.
  * Primaerquelle ist das DODP-Gesamtdeutschland-Zip (opendata-oepnv.de,
  * Soll-Daten bis ca. 31.3.2027, einmaliger Vollbau mit 128-Tage-Bitmasken je
@@ -11,6 +11,21 @@ declare(strict_types=1);
  * Zubringer-/Ziellaeufe OSRM-geroutet (FOSSGIS, Fallback Luftlinie 1,3x mit
  * 5 km/h), Modi &vm=walk|bike|ebike|scoot (17/22/18 km/h, +2 min Handhabung).
  *
+ * v0.2.33 Muster-Scan-Nachbesserung (22.12.2026, Live-Befund nach v0.2.32):
+ *   HH->Berlin findet jetzt den DIREKTEN ICE 27, 07:33->09:24 = 144 min
+ *   (vorher N1908+FEX, 312 min), und Kiel wurde schneller (3,8 s statt
+ *   ~5,9 s); die Berlin-BINNEN-Abfrage lief aber gegen den 25-s-Timeout:
+ *   Der Fensterscan lief bei eintrittsdichten, musterarmen S-Bahn-Stationen
+ *   ueber das GANZE 120-min-Fenster, weil wiederholte Muster den Abbruch
+ *   nie erreichten (vorher stoppte der Scan nach 15 Eintraegen). Zwei
+ *   kleine Deckel: (1) NEU DFR_PAT_GAP=25: Nach 25 aufeinanderfolgenden
+ *   Fenstereintraegen OHNE neues Muster endet der Scan des Stops - an
+ *   Hubs wie HH Hbf folgen neue Muster (ICE, FLX) eng genug, der
+ *   Muster-Slot bleibt erhalten; musterarme S-Bahn-Stationen hoeren nach
+ *   ~40-60 Eintraegen auf statt nach 150-200. (2) Speicher-Notkappe fuer
+ *   das anfrage-weite $lblCache (200.000 Eintraege, wie tCache 400k; Live
+ *   memory_limit 128M). Beides aendert an gefundenen Verbindungen nichts,
+ *   begrenzt nur Iteration und Speicher.
  * v0.2.32 Muster-bewusstes Routing (22.12.2026, Timo-Auftrag nach
  *   HH->Berlin-Fund): Der Wellen-Scan zaehlte je Stop je Welle die GLOBAL
  *   ersten DFR_DEP_CAP=15 Abfahrten gegen das Deck - an Grossstationen wie
@@ -484,7 +499,7 @@ declare(strict_types=1);
  * PHP pack:route N/V/n/v/P/g == Python struct '>I'/'<I'/'<H'/'<Q'/'<f'.
  */
 
-const DFR_V          = 'delfirouting 0.2.32';
+const DFR_V          = 'delfirouting 0.2.33';
 const DFR_TT_URL     = '';            /* DODP opendata-oepnv.de-Link (spaeter) */
 const DFR_RT_URL     = 'https://realtime.gtfs.de/realtime-free.pb';
 const DFR_DODP_FRESH = 1814400;       /* DODP-Zip zaehlt 21 Tage als frisch */
@@ -513,6 +528,7 @@ const DFR_DEP_CAP    = 24;   /* v0.2.15/v0.2.32: je Stop je Welle max. so viele 
 const DFR_EARLY_S    = 12;   /* v0.2.16: nach erster Zielankunft Suche spaetestens nach so vielen Sekunden abbrechen */
 const DFR_SCAN_WIDE  = 360;  /* v0.2.16: Ziel-Hop-Wiederholung: weites Abfahrtsfenster (Minuten) */
 const DFR_DEP_WIDE   = 45;   /* v0.2.16/v0.2.32: Ziel-Hop-Wiederholung: Muster-Deckel je Stop je Welle */
+const DFR_PAT_GAP   = 25;    /* v0.2.33: Fensterscan des Stops endet nach X Eintraegen ohne neues Muster */
 const DFR_ROUNDS_WIDE= 12;   /* v0.2.16: Ziel-Hop-Wiederholung: Wellenzahl der Wiederholung */
 const DFR_POOL_TTL  = 90;       /* v0.2.13: DELFI-Pool-Strom-Flussalter (s) */
 const DFR_POOL_MIN  = 400000;      /* v0.2.13: Plausibilitaet Pool-Strom (~4..40 MB) */
@@ -2798,6 +2814,7 @@ function dfr_route(DfrIdx $ix, float $fLa, float $fLo, float $tLa, float $tLo,
                                 Muster-Zahl statt der Abfahrts-Zahl; inaktive und
                                 vorgesehene Eintraege verbrauchen keine Slots; label-
                                 lose Fahrten zaehlen als eigenes Muster. */
+            $patGap = 0;   /* v0.2.33: Gap-Zaehler, s. DFR_PAT_GAP */
             for ($i = $first; $i < $count; $i++) {
                 $o = $i * 8;
                 $dep = unpack('v', substr($recs, $o, 2))[1];
@@ -2805,11 +2822,17 @@ function dfr_route(DfrIdx $ix, float $fLa, float $fLo, float $tLa, float $tLo,
                 if (count($seenPat) >= $depCap) break;   /* v0.2.32: Muster-Deck (Phase-Variable) */
                 $rr = substr($recs, $o, 8);
                 $u = unpack('vdep/Vtrip/vseq', $rr);
-                if (!array_key_exists($u['trip'], $lblCache))
+                if (!array_key_exists($u['trip'], $lblCache)) {
+                    if (count($lblCache) > 200000) $lblCache = [];   /* v0.2.33: Speicher-Notkappe wie tCache */
                     $lblCache[$u['trip']] = dfr_trip_label($ix, (int)$u['trip']);
+                }
                 $pat = $lblCache[$u['trip']];
                 if ($pat === '') $pat = '#' . $u['trip'];
-                if (isset($seenPat[$pat])) continue;   /* Muster diese Welle schon erfasst */
+                if (isset($seenPat[$pat])) {
+                    if (++$patGap > DFR_PAT_GAP) break;   /* v0.2.33: keine neuen Muster mehr in Sicht -> Stop-Scan endet */
+                    continue;                              /* Muster diese Welle schon erfasst */
+                }
+                $patGap = 0;
                 if (isset($tripSeq[$u['trip']]) && $u['seq'] >= $tripSeq[$u['trip']])
                     continue;                           /* Trip nur ab fruehester Seq */
                 if (!dfr_trip_active($ix, $u['trip']))
