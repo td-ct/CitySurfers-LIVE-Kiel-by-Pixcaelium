@@ -2,7 +2,7 @@ name: dfr-php-lint
 on:
   push:
     branches: [ main ]
-    paths: [ "delfirouting.php" ]
+    paths: [ "delfirouting.php", ".github/workflows/dfr-php-lint.yml" ]
 permissions:
   contents: write
 jobs:
@@ -10,14 +10,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: PHP
-        run: |
-          if ! command -v php >/dev/null 2>&1; then
-            sudo apt-get update -qq && sudo apt-get install -y -qq php-cli
-          fi
-          php -v
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
       - name: Syntaxcheck
         run: |
+          php -v
           php -l delfirouting.php > lint.txt 2>&1 || echo "LINT_FAIL" >> lint.txt
           cat lint.txt
       - name: Report committen
