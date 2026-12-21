@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 /**
- * delfirouting.php - v0.2.27
+ * delfirouting.php - v0.2.28
  * Eigenes deutschlandweites OEPNV-Routing (Tuer zu Tuer) aus DELFI-Fahrplandaten.
  * Primaerquelle ist das DODP-Gesamtdeutschland-Zip (opendata-oepnv.de,
  * Soll-Daten bis ca. 31.3.2027, einmaliger Vollbau mit 128-Tage-Bitmasken je
@@ -11,6 +11,16 @@ declare(strict_types=1);
  * Zubringer-/Ziellaeufe OSRM-geroutet (FOSSGIS, Fallback Luftlinie 1,3x mit
  * 5 km/h), Modi &vm=walk|bike|ebike|scoot (17/22/18 km/h, +2 min Handhabung).
  *
+ * v0.2.28 rcache-Selbsttest im probe (21.12.2026, Timo-Fund: Ergebnis-Cache
+ *   greift live weiter NIE, dabei zeigt ls www-data-Besitz und rcache/
+ *   ist seit 11.12. unangetastet, Shard-Ordner fehlen komplett): Messen
+ *   statt Raterei. probe=1 legt jetzt rcache/zz an, schreibt eine
+ *   Testdatei, liest sie zurueck und loescht sie wieder; die Antwort
+ *   meldet rcache.ok/err plus php_uid/php_gid, script_uid, rcache_uid,
+ *   rcache_mode, APCu-Status und TTL. Damit ist beim naechsten Deploy
+ *   eindeutig sichtbar, ob der FPM-Worker wirklich als www-data laeuft
+ *   und WAS beim Shard-Anlegen bzw. Schreiben scheitert. Keine Aenderung
+ *   an dfr_rc_get/dfr_rc_put selbst.
  * v0.2.27 stopcatalog-Zielfilter + ICE-Beschriftung (21.12.2026, Timo):
  *   (1) NEU destination=lat,lon am stopcatalog: Die naechste Ziel-Station
  *   wird wie die Abfahrts-Station aufgeloest, Lookup ueber alle Stop-Nrs
@@ -424,7 +434,7 @@ declare(strict_types=1);
  * PHP pack:route N/V/n/v/P/g == Python struct '>I'/'<I'/'<H'/'<Q'/'<f'.
  */
 
-const DFR_V          = 'delfirouting 0.2.27';
+const DFR_V          = 'delfirouting 0.2.28';
 const DFR_TT_URL     = '';            /* DODP opendata-oepnv.de-Link (spaeter) */
 const DFR_RT_URL     = 'https://realtime.gtfs.de/realtime-free.pb';
 const DFR_DODP_FRESH = 1814400;       /* DODP-Zip zaehlt 21 Tage als frisch */
@@ -3065,11 +3075,44 @@ function dfr_probe(): array {
         $rtcat['cat_stops'] = $cat['catStops'];
         $rtcat['pool_ids'] = $cat['ids'];
     }
+    /* v0.2.28: rcache-Selbsttest. Der Ergebnis-Cache greift live NIE
+     *  (cached:0 trotz identischer Abfragen, rcache/ ohne Shard-Ordner),
+     *  obwohl get/put verdrahtet sind und die Rechte richtig aussehen.
+     *  Wartungsoberflaeche wie rtcat: hier messen statt raten. */
+    $rcD = dfr_base() . '/rcache';
+    $rcErr = '';
+    $rcOk = false;
+    $rcShard = $rcD . '/zz';
+    if (!@is_dir($rcShard) && !@mkdir($rcShard, 0755, true))
+        $rcErr = 'mkdir: ' . json_encode(error_get_last());
+    if (@is_dir($rcShard)) {
+        $rcF = $rcShard . '/probe.json';
+        if (@file_put_contents($rcF, '{"ok":true}') !== false) {
+            $rcOk = ((string)@file_get_contents($rcF)) === '{"ok":true}';
+            @unlink($rcF);
+            if (!$rcOk) $rcErr = 'readback';
+        } else {
+            $rcErr = 'write: ' . json_encode(error_get_last());
+        }
+        @rmdir($rcShard);   /* nur wegen des Tests entstanden */
+    }
+    $rcProbe = [
+        'ok' => $rcOk, 'err' => $rcErr,
+        'dir' => $rcD, 'dir_is' => @is_dir($rcD),
+        'php_uid' => function_exists('posix_getuid') ? posix_getuid() : null,
+        'php_gid' => function_exists('posix_getgid') ? posix_getgid() : null,
+        'script_uid' => @fileowner(__FILE__),
+        'rcache_uid' => @is_dir($rcD) ? @fileowner($rcD) : null,
+        'rcache_mode' => @is_dir($rcD) ? substr((string)sprintf('%o', @fileperms($rcD)), -4) : null,
+        'apcu' => function_exists('apcu_store') && (bool)@ini_get('apc.enabled'),
+        'ttl' => DFR_RC_TTL,
+    ];
     return ['ok' => true, 'v' => DFR_V,
         'src' => $ix->dir !== '' ? $ix->src : 'none',
         'phase' => $st['phase'] ?? 'idle',
         'state_day' => $st['day'] ?? '', 'state_day0' => $st['day0'] ?? '',
         'idx' => $idx, 'dodp_zip' => $dz, 'rtcat' => $rtcat,
+        'rcache' => $rcProbe,   /* v0.2.28: Cache-Selbsttest */
         'building' => $building,
         'php' => PHP_VERSION, 'zip' => class_exists('ZipArchive'),
         'sapi' => PHP_SAPI, 'mem' => @ini_get('memory_limit')];
