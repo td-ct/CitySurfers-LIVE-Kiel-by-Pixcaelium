@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 /**
- * delfirouting.php - v0.2.31
+ * delfirouting.php - v0.2.32
  * Eigenes deutschlandweites OEPNV-Routing (Tuer zu Tuer) aus DELFI-Fahrplandaten.
  * Primaerquelle ist das DODP-Gesamtdeutschland-Zip (opendata-oepnv.de,
  * Soll-Daten bis ca. 31.3.2027, einmaliger Vollbau mit 128-Tage-Bitmasken je
@@ -11,6 +11,21 @@ declare(strict_types=1);
  * Zubringer-/Ziellaeufe OSRM-geroutet (FOSSGIS, Fallback Luftlinie 1,3x mit
  * 5 km/h), Modi &vm=walk|bike|ebike|scoot (17/22/18 km/h, +2 min Handhabung).
  *
+ * v0.2.32 Muster-bewusstes Routing (22.12.2026, Timo-Auftrag nach
+ *   HH->Berlin-Fund): Der Wellen-Scan zaehlte je Stop je Welle die GLOBAL
+ *   ersten DFR_DEP_CAP=15 Abfahrten gegen das Deck - an Grossstationen wie
+ *   HH Hbf besetzen S-Bahn und RE im 2- bis 5-Minuten-Takt alle Slots, ICE
+ *   und FLX werden in keiner Welle erfasst (beste HH->Berlin-Conn war
+ *   N1908+FEX mit 312 min, obwohl direkte ICE-Trips nachweislich im Index
+ *   stehen). Fix: ECHTE RAPTOR-Muster-Erfassung: je Stop je Welle zaehlt
+ *   jetzt die ERSTE Abfahrt je Linien-Muster (Label aus trline,
+ *   anfrage-weit gecacht), das Deck begrenzt die Muster-Zahl statt der
+ *   Abfahrts-Zahl; inaktive und vorgesehene Eintraege verbrauchen keine
+ *   Slots mehr; label-lose Fahrten zaehlen als eigenes Muster. Deck
+ *   DFR_DEP_CAP 15 -> 24 Muster (HH Hbf hat im 120-min-Fenster ~25-35
+ *   Muster), Wide-Retry deckelt unverfaelscht 45. Kostet nur an
+ *   musterreichen Hubs Zeit; Early-Exit (12 s), Stagnations- und
+ *   FinCut-Pruning und der 25-s-Timeout bleiben unveraendert wirksam.
  * v0.2.31 Zug-Label per Typ-Praefix + relbl=1 (22.12.2026, Timo-Datenfund):
  *   DODP codiert Fernverkehr als per-Nummern-Routen: route_short_name nur
  *   die Zugnummer (z.B. 162300_101 = 28 Richtung Muenchen Hbf), Long-Name
@@ -469,7 +484,7 @@ declare(strict_types=1);
  * PHP pack:route N/V/n/v/P/g == Python struct '>I'/'<I'/'<H'/'<Q'/'<f'.
  */
 
-const DFR_V          = 'delfirouting 0.2.31';
+const DFR_V          = 'delfirouting 0.2.32';
 const DFR_TT_URL     = '';            /* DODP opendata-oepnv.de-Link (spaeter) */
 const DFR_RT_URL     = 'https://realtime.gtfs.de/realtime-free.pb';
 const DFR_DODP_FRESH = 1814400;       /* DODP-Zip zaehlt 21 Tage als frisch */
@@ -494,10 +509,10 @@ const DFR_MARK_CAP  = 1500;    /* max. markierte Stops je Welle (frueheste tau) 
 const DFR_MARK_TAIL = 600;     /* v0.2.13: Ferne-Frontier: zusaetzlich die SPAETESTEN tau */
 const DFR_KEEP_SLACK = 60;    /* v0.2.14: Ziel-Pruning: tau >= bestFin+X wird nicht mehr gescannt */
 const DFR_STAG_ROUNDS = 2;   /* v0.2.14: Abbruch nach X Wellen ohne bestFinish-Verbesserung (ab Welle 4) */
-const DFR_DEP_CAP    = 15;   /* v0.2.15: je Stop je Welle max. so viele erste Abfahrten scannen (RAPTOR-Naeherung) */
+const DFR_DEP_CAP    = 24;   /* v0.2.15/v0.2.32: je Stop je Welle max. so viele MUSTER erfassen (erste Abfahrt je Linien-Label) */
 const DFR_EARLY_S    = 12;   /* v0.2.16: nach erster Zielankunft Suche spaetestens nach so vielen Sekunden abbrechen */
 const DFR_SCAN_WIDE  = 360;  /* v0.2.16: Ziel-Hop-Wiederholung: weites Abfahrtsfenster (Minuten) */
-const DFR_DEP_WIDE   = 45;   /* v0.2.16: Ziel-Hop-Wiederholung: Abfahrts-Deckel je Stop je Welle */
+const DFR_DEP_WIDE   = 45;   /* v0.2.16/v0.2.32: Ziel-Hop-Wiederholung: Muster-Deckel je Stop je Welle */
 const DFR_ROUNDS_WIDE= 12;   /* v0.2.16: Ziel-Hop-Wiederholung: Wellenzahl der Wiederholung */
 const DFR_POOL_TTL  = 90;       /* v0.2.13: DELFI-Pool-Strom-Flussalter (s) */
 const DFR_POOL_MIN  = 400000;      /* v0.2.13: Plausibilitaet Pool-Strom (~4..40 MB) */
@@ -2713,6 +2728,7 @@ function dfr_route(DfrIdx $ix, float $fLa, float $fLo, float $tLa, float $tLo,
         $walkFrom[$a[0]] = [dfr_vm_wave($vm, $a[3], (float)$a[2]), $a[2], $a[1]];
 
     $rounds = DFR_ROUNDS; $scanMin = DFR_SCAN_MIN; $depCap = DFR_DEP_CAP;
+    $lblCache = [];   /* v0.2.32: TripNr -> Linien-Label, einmal je Anfrage (beide Laeufe) */
     $wideTried = false;   /* v0.2.16: Early-Exit + Ziel-Hop-Wiederholung */
     while (true) {
     $tau = []; $parent = []; $marked = [];
@@ -2776,18 +2792,29 @@ function dfr_route(DfrIdx $ix, float $fLa, float $fLo, float $tLa, float $tLo,
                 if ($d >= $ts) { $first = $mid; $hi = $mid - 1; }
                 else $lo = $mid + 1;
             }
-            $seenDep = 0;   /* v0.2.15: RAPTOR-Naeherung, je Welle nur die ersten DFR_DEP_CAP Abfahrten */
+            $seenPat = [];   /* v0.2.32: MUSTER-BEWUSSTER Scan (RAPTOR-artig): je Stop je
+                                Welle die ERSTE Abfahrt je Linien-Muster (Label aus
+                                trline, anfrage-weit gecacht). Das Deck begrenzt die
+                                Muster-Zahl statt der Abfahrts-Zahl; inaktive und
+                                vorgesehene Eintraege verbrauchen keine Slots; label-
+                                lose Fahrten zaehlen als eigenes Muster. */
             for ($i = $first; $i < $count; $i++) {
                 $o = $i * 8;
                 $dep = unpack('v', substr($recs, $o, 2))[1];
                 if ($dep > $ts + $scanMin) break;   /* v0.2.16: Phase-Variable statt Konstante */
-                if (++$seenDep > $depCap) break;   /* v0.2.16: Phase-Variable statt Konstante */
+                if (count($seenPat) >= $depCap) break;   /* v0.2.32: Muster-Deck (Phase-Variable) */
                 $rr = substr($recs, $o, 8);
                 $u = unpack('vdep/Vtrip/vseq', $rr);
+                if (!array_key_exists($u['trip'], $lblCache))
+                    $lblCache[$u['trip']] = dfr_trip_label($ix, (int)$u['trip']);
+                $pat = $lblCache[$u['trip']];
+                if ($pat === '') $pat = '#' . $u['trip'];
+                if (isset($seenPat[$pat])) continue;   /* Muster diese Welle schon erfasst */
                 if (isset($tripSeq[$u['trip']]) && $u['seq'] >= $tripSeq[$u['trip']])
                     continue;                           /* Trip nur ab fruehester Seq */
                 if (!dfr_trip_active($ix, $u['trip']))
                     continue;                           /* DODP: nur heute aktive Fahrten */
+                $seenPat[$pat] = 1;
                 $tripSeq[$u['trip']] = $u['seq'];
                 if (!array_key_exists($u['trip'], $ix->tCache)) {
                     if (count($ix->tCache) > 400000) $ix->tCache = [];   /* v0.2.14: Speicher-Notkappe (502-Defense) */
