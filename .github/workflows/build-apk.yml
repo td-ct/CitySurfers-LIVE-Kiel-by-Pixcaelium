@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [ main ]
-    paths-ignore: [ ".build/**" ]
+    paths-ignore: [ ".build/**", "delfirouting.php", "donkeyproxy.php", "gtfsproxy.php", "delfiproxy.php", "README.md" ]
   workflow_run:
     workflows: ["index-assemble"]
     types: [ completed ]
