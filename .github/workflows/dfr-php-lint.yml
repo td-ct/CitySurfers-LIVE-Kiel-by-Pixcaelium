@@ -1,0 +1,31 @@
+name: dfr-php-lint
+on:
+  push:
+    branches: [dfr-lint]
+permissions:
+  contents: write
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: PHP
+        run: |
+          if ! command -v php >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq php-cli
+          fi
+          php -v
+      - name: Syntaxcheck
+        run: |
+          php -l delfirouting.php > lint.txt 2>&1 || echo "LINT_FAIL" >> lint.txt
+          cat lint.txt
+      - name: Report committen
+        run: |
+          mkdir -p .build
+          echo "ts=$(date -u +%Y%m%d%H%M%S)" > .build/dfr-lint.txt
+          cat lint.txt >> .build/dfr-lint.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .build/dfr-lint.txt
+          git commit -m "lint report [skip ci]" || echo "nichts neu"
+          git push
