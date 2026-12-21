@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 /**
- * delfirouting.php - v0.2.28
+ * delfirouting.php - v0.2.29
  * Eigenes deutschlandweites OEPNV-Routing (Tuer zu Tuer) aus DELFI-Fahrplandaten.
  * Primaerquelle ist das DODP-Gesamtdeutschland-Zip (opendata-oepnv.de,
  * Soll-Daten bis ca. 31.3.2027, einmaliger Vollbau mit 128-Tage-Bitmasken je
@@ -11,6 +11,20 @@ declare(strict_types=1);
  * Zubringer-/Ziellaeufe OSRM-geroutet (FOSSGIS, Fallback Luftlinie 1,3x mit
  * 5 km/h), Modi &vm=walk|bike|ebike|scoot (17/22/18 km/h, +2 min Handhabung).
  *
+ * v0.2.29 CACHE-WURZELURSACHE: DFR_RC_TTL definiert (21.12.2026). Die
+ *   Konstante fehlte seit v0.2.18 KOMPLETT (benutzt in dfr_rc_get
+ *   TTL-Abgleich, dfr_rc_put apcu_store + Muell-Sammlung, nie deklariert).
+ *   Bei aktivem APCu warf bereits apcu_store in dfr_rc_put einen Error,
+ *   den der Failsafe-try/catch STILL schluckte: put kam nie bis zum
+ *   mkdir, Shard-Ordner wurden nie angelegt (rcache/-mtime unberuehrt
+ *   seit dem 11.12.), get bei vorhandener Datei ebenso - der
+ *   Ergebnis-Cache war seit v0.2.18 tot, obwohl Rechte und Verdrahtung
+ *   korrekt waren. Der v0.2.28-probe-Selbsttest entlarvte es, weil er
+ *   die Konstante ausserhalb jedes try/catch referenzierte und als
+ *   code:fatal ("Undefined constant") sichtbar wurde. Fix: Konstante
+ *   auf 600 s (10 min, wie v0.2.18 dokumentiert). Damit greifen APCu-
+ *   und Datei-Schicht erstmals wirklich; der rcache-Selbsttest im
+ *   probe meldet danach ok/apcu/Fehlerdetail.
  * v0.2.28 rcache-Selbsttest im probe (21.12.2026, Timo-Fund: Ergebnis-Cache
  *   greift live weiter NIE, dabei zeigt ls www-data-Besitz und rcache/
  *   ist seit 11.12. unangetastet, Shard-Ordner fehlen komplett): Messen
@@ -434,7 +448,7 @@ declare(strict_types=1);
  * PHP pack:route N/V/n/v/P/g == Python struct '>I'/'<I'/'<H'/'<Q'/'<f'.
  */
 
-const DFR_V          = 'delfirouting 0.2.28';
+const DFR_V          = 'delfirouting 0.2.29';
 const DFR_TT_URL     = '';            /* DODP opendata-oepnv.de-Link (spaeter) */
 const DFR_RT_URL     = 'https://realtime.gtfs.de/realtime-free.pb';
 const DFR_DODP_FRESH = 1814400;       /* DODP-Zip zaehlt 21 Tage als frisch */
@@ -444,6 +458,7 @@ const DFR_FEEDS      = [
     'rv' => 'https://download.gtfs.de/germanrv_free/latest.zip',
     'nv' => 'https://download.gtfs.de/germannv_free/latest.zip',
 ];
+const DFR_RC_TTL    = 600;   /* v0.2.29: Ergebnis-Cache-TTL (s); fehlte seit v0.2.18 und warf in get/put */
 const DFR_STAT_TTL  = 71400;   /* Sekunden: Index gilt ~19,8 h */
 const DFR_BUDGET_S  = 18;      /* warm: Budget einer Bau-Runde */
 const DFR_IMPORT_S  = 900;     /* import: Budget eines Cron-Slots */
