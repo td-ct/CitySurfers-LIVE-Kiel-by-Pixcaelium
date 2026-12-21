@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 /**
- * delfirouting.php - v0.2.29
+ * delfirouting.php - v0.2.30
  * Eigenes deutschlandweites OEPNV-Routing (Tuer zu Tuer) aus DELFI-Fahrplandaten.
  * Primaerquelle ist das DODP-Gesamtdeutschland-Zip (opendata-oepnv.de,
  * Soll-Daten bis ca. 31.3.2027, einmaliger Vollbau mit 128-Tage-Bitmasken je
@@ -11,6 +11,15 @@ declare(strict_types=1);
  * Zubringer-/Ziellaeufe OSRM-geroutet (FOSSGIS, Fallback Luftlinie 1,3x mit
  * 5 km/h), Modi &vm=walk|bike|ebike|scoot (17/22/18 km/h, +2 min Handhabung).
  *
+ * v0.2.30 Import-Haertung (21.12.2026, Timo-Fund: import=1 ohne frisches
+ *   DODP-Zip lief in den Free-Failsafe-Zweig, die gtfs.de-Feeds liefen
+ *   nicht, stops.tsv entstand nie, und die trans-Phase crashte mit
+ *   TypeError an einer ungeschuetzten fopen-Stelle auf stops.tsv).
+ *   Fix: Fehlt stops.tsv beim trans-tpairs-Schritt, bricht der Bau jetzt
+ *   SAUBER ab (ok:false, code:nodata, Meldung, dfr_log-Eintrag) statt
+ *   mit TypeError zu sterben; zusaetzlich fgets-Guard gegen false-Handle.
+ *   Der Live-Betrieb war unbeeindruckt (dfr_idx waehlt per Verzeichnis,
+ *   state.json blieb auf done). Keine Aenderung am DODP-Bauweg.
  * v0.2.29 CACHE-WURZELURSACHE: DFR_RC_TTL definiert (21.12.2026). Die
  *   Konstante fehlte seit v0.2.18 KOMPLETT (benutzt in dfr_rc_get
  *   TTL-Abgleich, dfr_rc_put apcu_store + Muell-Sammlung, nie deklariert).
@@ -448,7 +457,7 @@ declare(strict_types=1);
  * PHP pack:route N/V/n/v/P/g == Python struct '>I'/'<I'/'<H'/'<Q'/'<f'.
  */
 
-const DFR_V          = 'delfirouting 0.2.29';
+const DFR_V          = 'delfirouting 0.2.30';
 const DFR_TT_URL     = '';            /* DODP opendata-oepnv.de-Link (spaeter) */
 const DFR_RT_URL     = 'https://realtime.gtfs.de/realtime-free.pb';
 const DFR_DODP_FRESH = 1814400;       /* DODP-Zip zaehlt 21 Tage als frisch */
@@ -1279,14 +1288,19 @@ function dfr_phase_buckets(string $idir, string $tdir, array &$st, int $tEnd): ?
         /* Paare einmalig aus stops.tsv (Parent-Gruppen) */
         if (!is_file($tdir . '/tpairs_ready')) {
             $groups = [];
+            if (!is_file($idir . '/stops.tsv')) {   /* v0.2.30: tabs ohne Daten -> sauber abbrechen statt TypeError */
+                dfr_log('trans: stops.tsv fehlt (tabs-Phase leer), Abbruch');
+                return ['ok' => false, 'code' => 'nodata',
+                    'msg' => 'tabs-Phase erzeugte keine stops.tsv (Free-Feeds nicht ladbar?). DODP-Zip pruefen bzw. Import wiederholen.'];
+            }
             $fh = fopen($idir . '/stops.tsv', 'rb');
-            while (($ln = fgets($fh, 4096)) !== false) {
+            while ($fh !== false && ($ln = fgets($fh, 4096)) !== false) {
                 $t = explode("\t", rtrim($ln, "\n"));
                 if (count($t) >= 6 && $t[5] !== '') {
                     $groups[$t[5]][] = [(int)$t[0], (float)$t[3], (float)$t[4]];
                 }
             }
-            fclose($fh);
+            if ($fh !== false) fclose($fh);
             $fh2 = [];
             foreach ($groups as $mem) {
                 $c = count($mem);
