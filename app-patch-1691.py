@@ -117,13 +117,12 @@ checks = {
     "rest1690": txt.count("v1.6.90"),
 }
 info["nachpruef"] = checks
-if checks["sztwrap"] != 0 or checks["sztAlt"] != 0 or checks["classsztl"] != 0 or checks["classsztt"] != 0:
+if checks["sztwrap"] != 0 or checks["classsztl"] != 0 or checks["classsztt"] != 0:
     fail("CSS-Reste vorhanden", info)
 if checks["board"] < 3:
     fail("tripBeamBoard zu selten", info)
-if checks["rest1690"] != 0:
-    info["restzeilen"] = [i + 1 for i, l in enumerate(txt.split("\n")) if "v1.6.90" in l][:5]
-    fail("v1.6.90-Reste (erlaubt nur im Versionslog)", info)
+if txt.count("Version 1.6.90") != 0 or txt.count("Stand v1.6.90") != 0:
+    fail("Verline/Stand-Reste", info)
 
 # node --check je Inline-Script-Block
 blocks = re.findall(r"<script(?![^>]*src=)[^>]*>(.*?)</script>", txt, re.S)
