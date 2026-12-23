@@ -2,6 +2,9 @@
 """App-Patch v1.6.91: Strahl ab Einstiegs-Station kontinuierlich, kein Blink-Wechsel, ~ statt Ungefaehr-Zeichen."""
 import io, os, re, json, time, subprocess, tempfile, sys
 
+subprocess.run(["git", "config", "user.name", "github-actions[bot]"], check=False)
+subprocess.run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"], check=False)
+
 REP = ".build/v1691-report.json"
 def report(d):
     d["ts"] = int(time.time())
