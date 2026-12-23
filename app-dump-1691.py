@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Diagnose-Dump v1691: Strahl- und Zeit-Anzeige-Code aus index.html extrahieren."""
-import io, re, time
+import io, os, time
 
 SRC = "index.html"
 OUT = ".build/v1691-dump.txt"
@@ -8,7 +8,6 @@ OUT = ".build/v1691-dump.txt"
 def regions(text, patterns, ctx=25, maxhits=40, maxlen=400):
     lines = text.split("\n")
     n = len(lines)
-    chosen = []
     used = [False] * n
     for pat in patterns:
         hits = 0
@@ -62,9 +61,6 @@ parts.append(regions(text, ["trow::before", ".trow", "tpass "], 8, 30, 300))
 parts.append("\n### SECTION 8: arr/ca./rtest ###")
 parts.append(regions(text, ["rtest", "ca.", "Gep."], 8, 30, 300))
 
-with io.open(".build", "w") as f:
-    pass
-import os
 os.makedirs(".build", exist_ok=True)
 with io.open(OUT, "w", encoding="utf-8") as f:
     f.write("ts=%d\n" % int(time.time()))
