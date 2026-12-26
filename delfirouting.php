@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 /**
- * delfirouting.php - v0.2.33
+ * delfirouting.php - v0.2.34
  * Eigenes deutschlandweites OEPNV-Routing (Tuer zu Tuer) aus DELFI-Fahrplandaten.
  * Primaerquelle ist das DODP-Gesamtdeutschland-Zip (opendata-oepnv.de,
  * Soll-Daten bis ca. 31.3.2027, einmaliger Vollbau mit 128-Tage-Bitmasken je
@@ -11,6 +11,25 @@ declare(strict_types=1);
  * Zubringer-/Ziellaeufe OSRM-geroutet (FOSSGIS, Fallback Luftlinie 1,3x mit
  * 5 km/h), Modi &vm=walk|bike|ebike|scoot (17/22/18 km/h, +2 min Handhabung).
  *
+ * v0.2.34 Zugnummern-Feld trainNumber (26.12.2026, Timo-Spec): line bleibt
+ *   die Routennummer und damit der Matching-Key fuer CitySurfers-Filter,
+ *   Zuordnungen und gespeicherte Alarme UNVERAENDERT; die oeffentliche
+ *   Zugnummer (trips.txt:trip_short_name) kommt NICHT in line, sondern nur
+ *   als NEUES, opt-in Feld trainNumber (&trainNumbers=1). (1) Beide
+ *   Import-Pfade (free-Feeds und DODP-Vollbau) schreiben neben trline.bin
+ *   eine trnumber.bin: 32 B je Trip, NUL-gepaddet, Eintrag AUCH bei leerer
+ *   Nummer (Offsets bleiben aligned), Tab/NUL im Wert werden Leerzeichen.
+ *   (2) NEU dfr_trip_number() liest die Zugnummer per TripNr; fehlt die
+ *   Datei (Index aelter als v0.2.34) oder liegt der Trip dahinter, kommt ''
+ *   - das Feld entfaellt, alte Indizes laufen unveraendert weiter. (3)
+ *   relbl=1 baut trnumber.bin des aktiven Index im selben Lauf MIT
+ *   (Merge-Walk der trips.tsv gegen die Zip-trips.txt, geordnete Teilfolge,
+ *   kein RAM-Map; ohne passendes Zip wird trnumber uebersprungen und trline
+ *   trotzdem erneuert). (4) Ausgaben mit Feld: stopcatalog, dep-Board und
+ *   trip=...; ohne trainNumbers=1 bleiben alle Antworten inhaltlich und
+ *   groessenmaessig gleich. Die ANZEIGE baut der Client selbst: beide
+ *   gleich -> nur eine Nummer, verschieden -> ZUGNUMMER (ROUTENNUMMER),
+ *   fehlend -> bisherige line.
  * v0.2.33 Muster-Scan-Nachbesserung (22.12.2026, Live-Befund nach v0.2.32):
  *   HH->Berlin findet jetzt den DIREKTEN ICE 27, 07:33->09:24 = 144 min
  *   (vorher N1908+FEX, 312 min), und Kiel wurde schneller (3,8 s statt
@@ -484,6 +503,7 @@ declare(strict_types=1);
  *     nms.bin/nidx.bin   Stopnamen (u32 off, u16 len, 2 pad = 8 B je Stop)
  *     sll.bin            Stop-Koordinaten (2x float32 LE = 8 B je Stop)
  *     trline.bin         Linienlabel je Trip (32 B, NUL-gepaddet)
+ *     trnumber.bin       Zugnummer je Trip (32 B, NUL-gepaddet, v0.2.34)
  *     gridb_<la>_<lo>.tsv Zubringer-Grid 0,1 Grad (la/lo = floor(lat*10))
  *     dprof_<n>.bin/didx_<n>.bin  Abfahrtsprofile je Stop
  *         Block: [count u32][count x (dep u16, tripNr u32, seq u16) = 8 B]
@@ -499,7 +519,7 @@ declare(strict_types=1);
  * PHP pack:route N/V/n/v/P/g == Python struct '>I'/'<I'/'<H'/'<Q'/'<f'.
  */
 
-const DFR_V          = 'delfirouting 0.2.33';
+const DFR_V          = 'delfirouting 0.2.34';
 const DFR_TT_URL     = '';            /* DODP opendata-oepnv.de-Link (spaeter) */
 const DFR_RT_URL     = 'https://realtime.gtfs.de/realtime-free.pb';
 const DFR_DODP_FRESH = 1814400;       /* DODP-Zip zaehlt 21 Tage als frisch */
@@ -1059,6 +1079,7 @@ function dfr_build(int $budgetS): array {
         /* trips (nur aktive Services) */
         $fTrips = fopen($idir . '/trips.tsv', 'ab');
         $fTrline = fopen($idir . '/trline.bin', 'ab');
+        $fTrnumber = fopen($idir . '/trnumber.bin', 'ab');   /* v0.2.34 */
         $nT = 0;
         $rlmap = [];
         foreach (file($idir . '/routes.tsv', FILE_IGNORE_NEW_LINES) as $ln) {
@@ -1073,7 +1094,7 @@ function dfr_build(int $budgetS): array {
                 $ln = rtrim($ln, "\r\n");
                 if ($ln === '') continue;
                 if ($first) { $first = false;
-                    $hd = dfr_hmap($ln, ['trip_id','service_id','route_id']);
+                    $hd = dfr_hmap($ln, ['trip_id','service_id','route_id','trip_short_name']);
                     continue; }
                 $f = dfr_csv($ln);
                 $ti = dfr_col($f, $hd['trip_id']);
@@ -1089,12 +1110,18 @@ function dfr_build(int $budgetS): array {
                     $trlineCache[$ri] = $b . str_repeat("\0", 32 - strlen($b));
                 }
                 fwrite($fTrline, $trlineCache[$ri]);
+                /* v0.2.34: Zugnummer je Trip, FESTE Laenge auch wenn leer (Offsets) */
+                $trainNumber = isset($hd['trip_short_name'])
+                    ? trim(dfr_col($f, $hd['trip_short_name'])) : '';
+                $trainNumber = str_replace(["\t", "\0"], ' ', $trainNumber);
+                $bn = substr($trainNumber, 0, 31);
+                fwrite($fTrnumber, $bn . str_repeat("\0", 32 - strlen($bn)));
                 $tripmap[$ti] = $nr;
                 $nT++;
             }
             fclose($fh);
         }
-        fclose($fTrips); fclose($fTrline);
+        fclose($fTrips); fclose($fTrline); fclose($fTrnumber);
         $st['tabs'][] = $feed;
         dfr_state_put($st);
         dfr_log(sprintf('tabs %s: +%d stops +%d trips (%.0fs)', $feed, $nNew, $nT, time() - $t0));
@@ -1727,6 +1754,7 @@ function dfr_build_dodp(string $zipPath, int $zipMtime, int $tEnd): array {
         }
         $fTrips = fopen($idir . '/trips.tsv', 'ab');
         $fTrline = fopen($idir . '/trline.bin', 'ab');
+        $fTrnumber = fopen($idir . '/trnumber.bin', 'ab');   /* v0.2.34 */
         $fTd = fopen($idir . '/tripday.bin', 'ab');
         $zero16 = str_repeat("\0", 16);
         $got = dfr_zip_lines($zipPath, 'trips.txt');
@@ -1737,7 +1765,7 @@ function dfr_build_dodp(string $zipPath, int $zipMtime, int $tEnd): array {
             $ln = rtrim($ln, "\r\n");
             if ($ln === '') continue;
             if ($first) { $first = false;
-                $hd = dfr_hmap($ln, ['trip_id','service_id','route_id']);
+                $hd = dfr_hmap($ln, ['trip_id','service_id','route_id','trip_short_name']);
                 continue; }
             $f = dfr_csv($ln);
             $ti = dfr_col($f, $hd['trip_id']);
@@ -1750,10 +1778,16 @@ function dfr_build_dodp(string $zipPath, int $zipMtime, int $tEnd): array {
             $lb = isset($rlmap[$ri]) ? $rlmap[$ri] : '';
             $b = substr($lb, 0, 31);
             fwrite($fTrline, $b . str_repeat("\0", 32 - strlen($b)));
+            /* v0.2.34: Zugnummer je Trip, FESTE Laenge auch wenn leer (Offsets) */
+            $trainNumber = isset($hd['trip_short_name'])
+                ? trim(dfr_col($f, $hd['trip_short_name'])) : '';
+            $trainNumber = str_replace(["\t", "\0"], ' ', $trainNumber);
+            $bn = substr($trainNumber, 0, 31);
+            fwrite($fTrnumber, $bn . str_repeat("\0", 32 - strlen($bn)));
             fwrite($fTd, $svcmap[$si] ?? $zero16);
             $nTrips++;
         }
-        fclose($fh); fclose($fTrips); fclose($fTrline); fclose($fTd);
+        fclose($fh); fclose($fTrips); fclose($fTrline); fclose($fTrnumber); fclose($fTd);
         file_put_contents($idir . '/tabs_done', '1');
         dfr_log(sprintf('dodp tabs: %d stops, %d trips', $nStops, $nTrips));
     }
@@ -2051,6 +2085,33 @@ function dfr_trip_label(DfrIdx $ix, int $tripNr): string {
     return (string)$raw;
 }
 
+/** v0.2.34: Oeffentliche Zugnummer je Fahrt aus trnumber.bin (32 B, NUL-
+ *  gepaddet, von beiden Importpfaden JE Trip geschrieben, auch leer).
+ *  Rueckwaertskompatibel: Ohne die Datei (Index aelter als v0.2.34) oder
+ *  hinter dem Dateiende kommt '' - das Feld entfaellt dann. */
+function dfr_trip_number(DfrIdx $ix, int $tripNr): string {
+    $path = $ix->dir . '/trnumber.bin';
+    if (!is_file($path)) return '';
+    $fh = dfr_fopen($path);
+    if ($fh === null) return '';
+    if (@fseek($fh, $tripNr * 32) !== 0) return '';
+    $raw = @fread($fh, 32);
+    if ($raw === false || strlen($raw) < 32) return '';
+    $p = strpos($raw, "\0");
+    if ($p !== false) $raw = substr($raw, 0, $p);
+    return trim((string)$raw);
+}
+
+/** v0.2.34: Opt-in-Zugnummer-Feld (&trainNumbers=1): nur wenn der Client
+ *  es anfragt UND eine Zugnummer im Index steht, kommt 'trainNumber' dazu;
+ *  ohne den Parameter bleiben alle Antworten byte-gleich (line = die
+ *  Routennummer, Matching-Key fuer Filter und Alarme, UNVERAENDERT). */
+function dfr_train_number_field(DfrIdx $ix, int $tripNr, array $q): array {
+    if (empty($q['trainNumbers'])) return [];
+    $number = dfr_trip_number($ix, $tripNr);
+    return $number === '' ? [] : ['trainNumber' => $number];
+}
+
 /** v0.2.9: Kopfziel einer Fahrt (letzte Haltestelle aus dem tprof-Profil) als
  *  Richtungsangabe fuer die App-Darstellung ("Richtung ..."); leer, wenn das
  *  Profil (noch) nicht lesbar ist. Cache je TripNr, da mehrere Conns an
@@ -2134,7 +2195,7 @@ function dfr_trip_seg(DfrIdx $ix, int $tripNr, int $boardSeq, int $boardStop,
 
 /** v0.2.11: Ganzer Lauf einer Fahrt (?trip=<TripNr>): profil-sortierte
  *  Soll-Halteliste mit seq/dep/arr/name/lat/lon plus line/dir/active. */
-function dfr_trip_out(DfrIdx $ix, int $tripNr): array {
+function dfr_trip_out(DfrIdx $ix, int $tripNr, array $q = []): array {
     $stops = [];
     $d = dfr_tprof($ix, $tripNr);
     if ($d !== null) {
@@ -2154,7 +2215,8 @@ function dfr_trip_out(DfrIdx $ix, int $tripNr): array {
     return ['ok' => true, 'v' => DFR_V, 'src' => $ix->src, 'day' => $ix->day,
         'trip' => $tripNr, 'line' => dfr_trip_label($ix, $tripNr),
         'dir' => dfr_trip_headsign($ix, $tripNr),
-        'active' => dfr_trip_active($ix, $tripNr), 'stops' => $stops];
+        'active' => dfr_trip_active($ix, $tripNr), 'stops' => $stops]
+        + dfr_train_number_field($ix, $tripNr, $q);   /* v0.2.34: opt-in trainNumber */
 }
 
 /** v0.2.17: Laeuft die Fahrt laut 128-Tage-Bitmap am Tag diff (0 = day0)?
@@ -2254,6 +2316,7 @@ function dfr_dep_out(DfrIdx $ix, array $q): array {
             'seq' => (int)$u['seq'], 'trip' => $trip,
             'dly' => $dM,
             'depRT' => $dM === null ? null : dfr_min2hm(($dep + $dM) & 0xFFFF)];
+        $e += dfr_train_number_field($ix, $trip, $q);   /* v0.2.34: opt-in trainNumber */
         $deps[] = $e;
     }
     usort($deps, fn($a, $b) => $a['depMin'] <=> $b['depMin']);
@@ -3222,7 +3285,10 @@ function dfr_probe(): array {
  *  relbl streamt routes.tsv (Label+Typ) und trips.tsv (nr, trip_id, rid)
  *  und schreibt trline.bin neu (tmp + atomarer rename). CLI-only, ca. 1-2
  *  Minuten, Index bleibt durchgehend lesbar (lesende Prozesse halten den
- *  alten Handle bis zum Ende; der Rename ist atomar). */
+ *  alten Handle bis zum Ende; der Rename ist atomar). v0.2.34: relbl baut
+ *  ZUSAETZLICH trnumber.bin (Zugnummern) im selben Lauf: Merge-Walk der
+ *  trips.tsv gegen die Zip-trips.txt (geordnete Teilfolge, kein RAM-Map);
+ *  ohne passendes Zip bleibt es bei trline, trnumber wird uebersprungen. */
 function dfr_relbl(): array {
     $t0 = microtime(true);
     $ix = dfr_idx();
@@ -3286,9 +3352,92 @@ function dfr_relbl(): array {
         return ['ok' => false, 'code' => 'nodata', 'v' => DFR_V,
             'msg' => 'Rename auf trline.bin fehlgeschlagen.'];
     }
+    /* v0.2.34: trnumber.bin im selben Lauf mitbauen (Merge-Walk: die
+     *  trips.tsv ist eine geordnete Teilfolge der Zip-trips.txt, der Bau
+     *  hat sie in Zip-Reihenfolge angelegt; je trips.tsv-Zeile wird die
+     *  Zip-Position bis zur passenden trip_id weitergeschaltet und deren
+     *  trip_short_name uebernommen, kein RAM-Map noetig). Passt das Zip
+     *  nicht mehr (neu geladen seit dem Bau), bricht der Walk beim ersten
+     *  Fehltreffer ab und laesst eine etwaige trnumber.bin unberuehrt. */
+    $tnRes = 'nozip'; $nTn = 0; $tnMiss = 0;
+    $found = dfr_dodp_find();
+    if ($found !== null) {
+        $gotZip = dfr_zip_lines($found[0], 'trips.txt');
+        $tnRes = 'nozipmember';
+        if ($gotZip !== null) {
+            [, $fz] = $gotZip;
+            $tmpN = $idir . '/trnumber.bin.tmp';
+            $fwN = @fopen($tmpN, 'wb');
+            $tnRes = 'nowrite';
+            if ($fwN !== false) {
+                $fr2 = @fopen($idir . '/trips.tsv', 'rb');
+                $tnRes = 'noread';
+                if ($fr2 !== false) {
+                    $hdz = null; $firstZ = true; $zipEof = false;
+                    $zFields = null; $abort = false;
+                    while (!$abort && ($ln = fgets($fr2, 65536)) !== false) {
+                        $t = explode("\t", rtrim($ln, "\n"));
+                        if (count($t) < 2) {   /* defekte Zeile: Leereintrag */
+                            fwrite($fwN, str_repeat("\0", 32));
+                            $nTn++;
+                            continue;
+                        }
+                        $ti2 = $t[1];
+                        $num = ''; $foundRow = false;
+                        while (!$zipEof) {
+                            if ($zFields === null) {
+                                $zl = fgets($fz, 65536);
+                                if ($zl === false) { $zipEof = true; break; }
+                                $zl = rtrim($zl, "\r\n");
+                                if ($zl === '') continue;
+                                if ($firstZ) { $firstZ = false;
+                                    $hdz = dfr_hmap($zl, ['trip_id','trip_short_name']);
+                                    continue; }
+                                if ($hdz === null || $hdz['trip_id'] === null) {
+                                    $zipEof = true; break;
+                                }
+                                $zFields = dfr_csv($zl);
+                            }
+                            if ($ti2 !== '' &&
+                                dfr_col($zFields, $hdz['trip_id']) === $ti2) {
+                                $num = isset($hdz['trip_short_name'])
+                                    ? trim(dfr_col($zFields, $hdz['trip_short_name'])) : '';
+                                $foundRow = true;
+                                $zFields = null;   /* Zeile verbraucht */
+                                break;
+                            }
+                            $zFields = null;   /* ueberlesen */
+                        }
+                        if (!$foundRow) { $tnMiss++; $abort = true; break; }
+                        $num = str_replace(["\t", "\0"], ' ', $num);
+                        $bn = substr($num, 0, 31);
+                        fwrite($fwN, $bn . str_repeat("\0", 32 - strlen($bn)));
+                        $nTn++;
+                    }
+                    fclose($fr2);
+                    if ($abort) {
+                        $tnRes = 'mismatch';
+                    } else {
+                        clearstatcache();
+                        if ((int)@filesize($tmpN) !== $nTn * 32) {
+                            $tnRes = 'fatal';
+                        } elseif (!@rename($tmpN, $idir . '/trnumber.bin')) {
+                            $tnRes = 'norename';
+                        } else {
+                            $tnRes = 'ok';
+                        }
+                    }
+                }
+                @fclose($fwN);
+                if ($tnRes !== 'ok') @unlink($tmpN);
+            }
+            fclose($fz);
+        }
+    }
     return ['ok' => true, 'v' => DFR_V, 'phase' => 'done',
         'trips' => $nTrips, 'relabeled' => $nChg,
         'trline_bytes' => $nTrips * 32,
+        'trnumber' => $tnRes, 'trnumber_trips' => $nTn, 'trnumber_miss' => $tnMiss,
         'ms' => (int)round((microtime(true) - $t0) * 1000)];
 }
 
@@ -4006,7 +4155,8 @@ function dfr_stop_catalog_out(DfrIdx $ix, array $q): array {
                 $deps[] = ['line' => $line, 'dir' => dfr_trip_headsign($ix, $trip),
                     'dep' => dfr_min2hm((int)$u['dep']), 'depMin' => (int)$u['dep'],
                     'seq' => (int)$u['seq'], 'trip' => $trip,
-                    'stop_nr' => $mNr, 'stop_name' => $mName];
+                    'stop_nr' => $mNr, 'stop_name' => $mName]
+                    + dfr_train_number_field($ix, $trip, $q);   /* v0.2.34: opt-in trainNumber */
             }
         }
         usort($deps, fn($a, $b) => [$a['depMin'], $a['stop_nr']] <=> [$b['depMin'], $b['stop_nr']]);
@@ -4165,7 +4315,7 @@ function dfr_rc_put(string $k, array $out): void {
                 dfr_out(['ok' => false, 'code' => 'nodata', 'v' => DFR_V,
                     'msg' => 'Noch kein Tagesindex. Erst import=1 bzw. warm=1 ausfuehren.']);
             }
-            dfr_out(dfr_trip_out($ixT, (int)($q['trip'] ?? 0)));
+            dfr_out(dfr_trip_out($ixT, (int)($q['trip'] ?? 0), $q));
         case 'dep':   /* v0.2.17: ?dep=lat,lon - Abfahrts-Board (Soll + rt heute) */
             @set_time_limit(30);
             $ixD = dfr_idx();
@@ -4194,7 +4344,7 @@ function dfr_rc_put(string $k, array $out): void {
                 dfr_query_run($q);
             }
             dfr_out(['ok' => false, 'code' => 'params',
-                'msg' => 'Parameter: from=lat,lon to=lat,lon dep|time=HH:MM day=JJJJMMTT walk=200..5000 limit=1..8 vm=walk|bike|ebike|scoot dbg=1 | probe=1 | warm=1 | trip=<TripNr> | stopsearch=<name>&limit=1..50 | stopnear=lat,lon&r=50..5000&limit=1..50 | stopcatalog=lat,lon|stopnr=<nr>&days=1..N&lines=22,81&destination=lat,lon | relbl=1 (CLI)']);
+                'msg' => 'Parameter: from=lat,lon to=lat,lon dep|time=HH:MM day=JJJJMMTT walk=200..5000 limit=1..8 vm=walk|bike|ebike|scoot dbg=1 | probe=1 | warm=1 | trip=<TripNr> | stopsearch=<name>&limit=1..50 | stopnear=lat,lon&r=50..5000&limit=1..50 | stopcatalog=lat,lon|stopnr=<nr>&days=1..N&lines=22,81&destination=lat,lon | relbl=1 (CLI) & trainNumbers=1']);
     }
     } catch (Throwable $e) {
         dfr_out(['ok' => false, 'code' => 'fatal',
