@@ -86,7 +86,10 @@ function createContext() {
     WALK_SPEED_KMH: 5,
     CD_MAX_S: 180,
     walkOrigin: () => null,
-    walkMeters: async () => null
+    walkMeters: async () => null,
+    nearbyAnchorMs: () => 0,
+    nearbyPanelHTML: () => '',
+    fetchNearbyDeps: () => {}
   });
   vm.runInContext(sourceBetween('function depWindow(', 'function earlierHTML('), context);
   vm.runInContext(sourceBetween('function busLinesHTML(', '// ---------- Folgefahrten'), context);
@@ -133,4 +136,16 @@ test('keeps recently departed live entries visible for three minutes', () => {
   assert.equal(lines.length, 1);
   assert.match(lines[0].html, /22:40/);
   assert.match(lines[0].html, /abgefahren/);
+});
+
+test('renders the nearby option once while the station panel is frozen', () => {
+  const { context, rendered } = createContext();
+  context.stationPanelOpen = false;
+  context.stationPanelCache = 'CACHED';
+  let calls = 0;
+  context.nearbyPanelHTML = () => { calls++; return 'NEARBY'; };
+  context.renderStationPanel();
+  assert.equal(calls, 1);
+  assert.match(rendered(), /CACHEDNEARBY/);
+  assert.doesNotMatch(rendered(), /NEARBYNEARBY/);
 });

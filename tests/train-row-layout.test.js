@@ -41,7 +41,7 @@ function hafasResponse(number = '011238') {
 }
 
 function loadHelper(context) {
-  vm.runInContext(sourceBetween('function hafasTrainNumber(', 'async function dbDepartures('), context);
+  vm.runInContext(sourceBetween('function hafasLidExtId(', 'async function dbDepartures('), context);
 }
 
 test('prefers verified HAFAS matchId and falls back to prod.number without inventing values', () => {
