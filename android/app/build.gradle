@@ -11,8 +11,8 @@ android {
         applicationId 'de.timodamm.citysurfers'
         minSdk 24
         targetSdk 34
-        versionCode 222
-        versionName '1.6.94'
+        versionCode 223
+        versionName '1.6.95'
         manifestPlaceholders = [appLabel: "@string/app_name"]
     }
 

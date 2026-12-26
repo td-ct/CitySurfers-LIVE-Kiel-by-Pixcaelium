@@ -79,6 +79,7 @@ function createContext() {
     depAtLabel: () => '26.12.26 18:00 Uhr',
     fetchAtDeps: () => { throw new Error('Unexpected refetch'); },
     depFilterOk: () => true,
+    dfrRailLabel: () => false,
     dfrServiceNumbersHTML: () => '',
     rowFollowHTML: () => '',
     cdSpan: () => '',
