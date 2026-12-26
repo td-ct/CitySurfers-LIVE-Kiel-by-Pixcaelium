@@ -20,7 +20,7 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
   geo:/osmand:-Intents), AlarmReceiver.kt, AlarmLocService.kt, GeofenceStore (Abfahrtsalarme).
   versionCode/versionName NUR in android/app/build.gradle (WIRK-Pfad; NICHT app/build.gradle im Root).
 - delfirouting.php: eigenes deutschlandweites Tuer-zu-Tuer-Routing aus DELFI/DODP-Fahrplandaten,
-  aktuell v0.2.35. Architektur-Doku und kompletter Changelog stehen im Dateikopf.
+  aktuell v0.2.36. Architektur-Doku und kompletter Changelog stehen im Dateikopf.
 - donkeyproxy.php: Donkey-Leihrad-Proxy, haelt donkeynames.json (Stationsnamen-Cache) neben sich.
 - gtfsproxy.php: gtfs.de-Echtzeit-Overlay fuer geplante Fern-Abfahrten.
 - delfiproxy.php: aelterer DELFI-Proxy (22.11.2026).
@@ -37,7 +37,7 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 - SemVar-Variante: v0.x.x = Pre-Release. Major- und Minor-Spruenge NUR auf Timos Kommando,
   Patch-Versionen macht der Agent selbst. Start v0.1.0, production-Branch = main.
 - App: aktuell v1.6.92 / versionCode 220. Naechstes: v1.6.93 / versionCode 221.
-- Server: aktuell v0.2.35. Naechstes: v0.2.36.
+- Server: aktuell v0.2.36. Naechstes: v0.2.37.
 - Bei JEDEM Versionssprung mitpflegen: android/app/build.gradle (versionCode/versionName),
   DFR_V + Kopfzeile + Changelog-Eintrag in delfirouting.php.
 - Fertige Dateien IMMER direkt auf main pushen, ohne Nachfrage (Timos Upload-Skript zieht sich main).
@@ -80,21 +80,23 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
   VORHER IMMER Zip-Alter pruefen: ohne frisches Zip NICHT laufen lassen, sonst vergiftet der
   Free-Failsafe-Anhaengen den DODP-Index (Vorfall 21.12., gehaertet ab v0.2.30).
 - Index idx/dodp_<day0>/ (aktuell live: dodp_20261221, valid_until 20270427, ca. 3,58 Mio Trips):
-  stops.tsv, routes.tsv (route_id/line/type), trips.tsv (nr/trip_id/route_id), trline.bin (32 B
-  Routenlabel je Trip), trnumber.bin (32 B Zugnummer je Trip, seit v0.2.34), tripday.bin (16 B
+  stops.tsv, routes.tsv (route_id/line/type/route_number), trips.tsv (nr/trip_id/route_id),
+  trline.bin (32 B Routenlabel je Trip), trnumber.bin (32 B Zugnummer je Trip, seit v0.2.34),
+  trroute.bin (32 B oeffentliche Routennummer je Trip, seit v0.2.36), tripday.bin (16 B
   128-Tage-Aktivbitmaske je Trip), tprof/dprof/didx/tidx/trans/trx, nms/nidx, sll, gridb_*,
   svcday.tsv, state.json. Genaue Formatdoku im Dateikopf (Abschnitt Datensaetze).
 - Zug-Labels: DODP codiert Fernverkehr als per-Nummern-Routen; numerische route_short_names der
   Typen 101/102 bekommen den Praefix aus DFR_TRAIN_PRE (101 = ICE, 102 = IC), also "ICE 28".
-- relbl=1 (CLI, ca. 2-4 min): baut NUR trline.bin UND trnumber.bin des aktiven DODP-Indexes neu
-  (tmp + atomarer rename), KEIN Vollbau. Nach Vollbauten mit PHP ab v0.2.31 nicht mehr noetig.
+- relbl=1 (CLI, ca. 2-4 min): baut trline.bin, trnumber.bin UND trroute.bin des aktiven
+  DODP-Indexes neu (tmp + atomarer rename), KEIN Vollbau. trroute prueft trip_id UND route_id,
+  meldet fehlende/mehrdeutige Nummern und laesst den Bestand bei Mismatch unveraendert.
   trnumber-Merge-Walk: trips.tsv (geordnete Teilfolge) gegen die Zip-trips.txt; passt das Zip nicht
   mehr zum Index, wird trnumber uebersprungen und trline trotzdem erneuert.
 - Weitere Modi: probe=1 (inkl. rcache-Selbsttest mit php_uid/apcu/err), diag=1 (Tiefendiagnose),
   warm=1. CLI-Args OHNE "?" und OHNE "&" (php delfirouting.php import=1 budget=0).
 - Ergebnis-Cache rcache: APCu + Datei-Shards, DFR_RC_TTL = 600 s, Key enthaelt DFR_V und das
-  trainNumbers-Opt-in (Versionssprung leert den Cache automatisch, Antworten mit und ohne Zugnummer
-  werden getrennt). Nur der Routing-Modus wird gecacht.
+  trainNumbers- und routeNumbers-Opt-in (Versionssprung leert den Cache automatisch, alle
+  Opt-in-Varianten werden getrennt). Nur der Routing-Modus wird gecacht.
 - Zeitbudget 25 s je Query, Early-Exit 12 s nach erster Zielankunft, KEIN set_time_limit im Web-Pfad
   (nur die bestehenden CLI-Stellen duerfen).
 - Engine: multiplelokale RMX-CSA-Variante mit Wellen; muster-bewusster Scan (erste Abfahrt je
@@ -116,8 +118,10 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 - Datenlage seit v0.2.35: Bei DB ist trip_short_name typischerweise die nullgepolsterte oeffentliche
   Zugnummer (000506 = ICE 506), nicht generell ein opaker Code. App v1.6.92 zeigt zunaechst nur bei
   numerischen ICE/IC-Linienlabels "Zug-Nr. ..." an; Duplikate, fehlende Werte, Regionalverkehr und
-  andere Betreiber bleiben ohne Zusatz. Fuer weitere Betreiber sind agency_id und Ausnahmeregeln
-  noetig (AKN-Verlust einer fuehrenden 2 dokumentiert). Separater offener Label-Fehler: RJ 174
+  andere Betreiber bleiben ohne Zusatz. Seit v0.2.36 liefert &routeNumbers=1 zusaetzlich
+  routeNumber als String aus trips.txt:route_id -> routes.txt:route_id -> route_short_name;
+  line und trainNumber bleiben unveraendert, unbekannte Nummern entfallen. Quelle, Binärformat,
+  Deployment und Abnahmetests: docs/delfirouting-route-numbers.md. Separater offener Label-Fehler: RJ 174
   erscheint als ICE 27, weil das Gattungspraefix allein aus route_type abgeleitet wird.
 
 ## 7. Arbeitskonventionen fuer Agents
@@ -145,10 +149,12 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 
 ## 8. Stand 26.12.2026
 
-- Arbeitsstand: delfirouting v0.2.35 und App v1.6.92 / versionCode 220. PHP 8.4-Lint,
-  Server-Regressionstest, sechs JavaScript-Tests und node --check fuer das komplette Inline-Script
-  sind lokal erfolgreich. APK-Build noch ausstehend.
-- Live-Server: v0.2.34; v0.2.35 wird mit Timos naechstem Upload-Lauf wirksam.
+- Arbeitsstand: delfirouting v0.2.36 und App v1.6.92 / versionCode 220. PHP 8.4-Lint,
+  neue und bestehende Server-Regressionstests, sechs JavaScript-Tests und DODP-Abnahmetests
+  sind lokal erfolgreich. APK-Build der App v1.6.92 weiter ausstehend; fuer diese
+  Server-only-Aenderung ist kein zusaetzlicher APK-Build noetig.
+- Live-Server: v0.2.35; v0.2.36 wird mit Timos naechstem Upload-Lauf wirksam. Vor der ersten
+  routeNumbers-Abfrage dort einmal `php delfirouting.php relbl=1` mit passendem DODP-Zip ausfuehren.
 - Live-Index dodp_20261221 hat trnumber.bin; in der Hamburg-Hbf-Stichprobe enthielten 121/121
   Abfahrten trainNumber. 50/50 ueber Zeit und Richtung zugeordnete Fahrten stimmten nach Entfernen
   fuehrender Nullen mit HAFAS matchId ueberein; sechs Fernzuege auch mit prod.name/number.
@@ -176,11 +182,16 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 8. nah.sh-Vergleichsmessungen kann nur Timo selbst fahren (Zugangs-/Testkontext).
 9. 240er-Benchmark-Matrix (Shell-Skript, liegt im Google-Drive-Ordner _MISTRAL) gegen neue Staende
    wiederholen, wenn sich die Engine aendert.
+10. routeNumber-Anzeige in CitySurfers/TransFinitLauncher ist ein separater spaeterer App-Schritt,
+    erst nachdem v0.2.36 mit neu gebauter trroute.bin auf dem Server liegt.
 
 ## 10. Verifikations- und Testrezepte
 
-- Regressionstests: node --test tests/train-number.test.js und php tests/dfr-train-number-test.php;
-  zusaetzlich Inline-Script mit node --check pruefen.
+- Regressionstests: node --test tests/train-number.test.js, php tests/dfr-train-number-test.php
+  und php tests/dfr-route-number-test.php. DODP-Abnahme mit
+  `python3 tests/dfr-route-number-dodp-test.py --zip <dodp.zip> --mannheim-before <vor.json`
+  optional ergaenzen um `--mannheim-after <opt-in.json> --mannheim-optout-after <opt-out.json>`.
+  Details und exemplarischer Aufruf: docs/delfirouting-route-numbers.md.
 - Server-Selbsttest: ?probe=1 (liefert Version, Index, rcache-Selbsttest mit Rechten/APCu/Fehlern).
 - Kiel-Routing (Linie 22): ?from=54.34751,10.09477&to=54.35518,10.07141 (Kronshagen Vulkanweg ->
   Kiel An der Au).
@@ -211,4 +222,5 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 Server-Historie: komplette v0.2.x-Serie im Kopf von delfirouting.php (v0.2.27 Zielfilter +
 ICE-Label, v0.2.28 probe-Selbsttest, v0.2.29 rcache-Wurzelfix DFR_RC_TTL, v0.2.30 Import-Haertung,
 v0.2.31 Typ-Praefixe + relbl, v0.2.32/33 muster-bewusster Scan, v0.2.34 opt-in trainNumber,
-v0.2.35 trainNumber in Routing-Legs + Cache-Trennung + Datenlagen-Korrektur).
+v0.2.35 trainNumber in Routing-Legs + Cache-Trennung + Datenlagen-Korrektur,
+v0.2.36 opt-in routeNumber aus der DODP-Routenrelation + trroute.bin + Rebuild und Abnahmetests).
