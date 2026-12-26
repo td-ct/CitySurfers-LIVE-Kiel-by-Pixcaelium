@@ -20,7 +20,7 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
   geo:/osmand:-Intents), AlarmReceiver.kt, AlarmLocService.kt, GeofenceStore (Abfahrtsalarme).
   versionCode/versionName NUR in android/app/build.gradle (WIRK-Pfad; NICHT app/build.gradle im Root).
 - delfirouting.php: eigenes deutschlandweites Tuer-zu-Tuer-Routing aus DELFI/DODP-Fahrplandaten,
-  aktuell v0.2.36. Architektur-Doku und kompletter Changelog stehen im Dateikopf.
+  aktuell v0.2.37. Architektur-Doku und kompletter Changelog stehen im Dateikopf.
 - donkeyproxy.php: Donkey-Leihrad-Proxy, haelt donkeynames.json (Stationsnamen-Cache) neben sich.
 - gtfsproxy.php: gtfs.de-Echtzeit-Overlay fuer geplante Fern-Abfahrten.
 - delfiproxy.php: aelterer DELFI-Proxy (22.11.2026).
@@ -37,7 +37,7 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 - SemVar-Variante: v0.x.x = Pre-Release. Major- und Minor-Spruenge NUR auf Timos Kommando,
   Patch-Versionen macht der Agent selbst. Start v0.1.0, production-Branch = main.
 - App: aktuell v1.6.95 / versionCode 223. Naechstes: v1.6.96 / versionCode 224.
-- Server: aktuell v0.2.36. Naechstes: v0.2.37.
+- Server: aktuell v0.2.37. Naechstes: v0.2.38.
 - Bei JEDEM Versionssprung mitpflegen: android/app/build.gradle (versionCode/versionName),
   DFR_V + Kopfzeile + Changelog-Eintrag in delfirouting.php.
 - Fertige Dateien IMMER direkt auf main pushen, ohne Nachfrage (Timos Upload-Skript zieht sich main).
@@ -101,6 +101,8 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
   (nur die bestehenden CLI-Stellen duerfen).
 - Engine: multiplelokale RMX-CSA-Variante mit Wellen; muster-bewusster Scan (erste Abfahrt je
   Linien-Muster je Stop je Welle, DFR_DEP_CAP = 24 Muster, DFR_PAT_GAP = 25).
+- Near-Stops seit v0.2.37: Sortierung nach Gehzeit, echter Distanz und Stop-Nr. Bei exakter
+  Steigkoordinate gewinnt Distanz 0; kein Import oder relbl=1 fuer diesen Patch noetig.
 
 ### API (HTTP, Auszug aus der Parameter-Meldung)
 
@@ -151,10 +153,14 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 
 ## 8. Stand 26.12.2026
 
-- Arbeitsstand: delfirouting v0.2.36 und App v1.6.95 / versionCode 223. PHP 8.4-Lint,
+- Arbeitsstand: delfirouting v0.2.37 und App v1.6.95 / versionCode 223. PHP 8.4-Lint,
   neue und bestehende Server-Regressionstests, achtzehn JavaScript-Tests und DODP-Abnahmetests
   sind lokal erfolgreich. Der APK-Build der App v1.6.95 steht nach dem Push an; Java und
   Android-SDK fehlen fuer einen lokalen Build.
+- Router-Patch v0.2.37: Vor dem Upload wählte die zweite Kontrollkoordinate 54.35522,10.07167
+  noch Stop 278622 statt 306993. Nach dem Upload sind beide dep-Aufrufe aus der Patch-Anleitung
+  auf Version 0.2.37, Stop-Auswahl und die vier Klausdorf-Trips 3344584/3344586/3344588/3344590
+  zu pruefen. Import und relbl=1 sind nicht erforderlich.
 - Live-Server: v0.2.36 mit neu gebauter trroute.bin produktiv verifiziert. Mannheim lieferte
   mit beiden Opt-ins 1.800 Abfahrten und 1.800 routeNumber-Werte, ohne routeNumbers weiterhin
   1.800 Abfahrten und kein routeNumber-Feld; alle bisherigen Felder blieben unveraendert.
@@ -247,4 +253,5 @@ Server-Historie: komplette v0.2.x-Serie im Kopf von delfirouting.php (v0.2.27 Zi
 ICE-Label, v0.2.28 probe-Selbsttest, v0.2.29 rcache-Wurzelfix DFR_RC_TTL, v0.2.30 Import-Haertung,
 v0.2.31 Typ-Praefixe + relbl, v0.2.32/33 muster-bewusster Scan, v0.2.34 opt-in trainNumber,
 v0.2.35 trainNumber in Routing-Legs + Cache-Trennung + Datenlagen-Korrektur,
-v0.2.36 opt-in routeNumber aus der DODP-Routenrelation + trroute.bin + Rebuild und Abnahmetests).
+v0.2.36 opt-in routeNumber aus der DODP-Routenrelation + trroute.bin + Rebuild und Abnahmetests,
+v0.2.37 Near-Stops nach Gehzeit + echter Distanz + Stop-Nr).

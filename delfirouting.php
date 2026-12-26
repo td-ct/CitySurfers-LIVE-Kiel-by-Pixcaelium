@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 /**
- * delfirouting.php - v0.2.36
+ * delfirouting.php - v0.2.37
  * Eigenes deutschlandweites OEPNV-Routing (Tuer zu Tuer) aus DELFI-Fahrplandaten.
  * Primaerquelle ist das DODP-Gesamtdeutschland-Zip (opendata-oepnv.de,
  * Soll-Daten bis ca. 31.3.2027, einmaliger Vollbau mit 128-Tage-Bitmasken je
@@ -11,6 +11,10 @@ declare(strict_types=1);
  * Zubringer-/Ziellaeufe OSRM-geroutet (FOSSGIS, Fallback Luftlinie 1,3x mit
  * 5 km/h), Modi &vm=walk|bike|ebike|scoot (17/22/18 km/h, +2 min Handhabung).
  *
+ * v0.2.37 Stop-Auswahl nach Gehzeit, Distanz und Stop-Nr (26.12.2026):
+ *   dfr_near_stops sortiert mit [$a[3], $a[2], $a[0]] statt nur nach Gehzeit.
+ *   Bei exakter Steigkoordinate gewinnt dadurch der Steig mit Distanz 0.
+ *   Nur Version und Sortierung, kein Import oder relbl=1 erforderlich.
  * v0.2.36 Oeffentliche Routen-/Liniennummern als routeNumber (26.12.2026):
  *   (1) Neue additive vierte Spalte route_number in routes.tsv. Die Nummer
  *   kommt ausschliesslich aus trips.txt:route_id -> routes.txt:route_id ->
@@ -554,7 +558,7 @@ declare(strict_types=1);
  * PHP pack:route N/V/n/v/P/g == Python struct '>I'/'<I'/'<H'/'<Q'/'<f'.
  */
 
-const DFR_V          = 'delfirouting 0.2.36';
+const DFR_V          = 'delfirouting 0.2.37';
 const DFR_TT_URL     = '';            /* DODP opendata-oepnv.de-Link (spaeter) */
 const DFR_RT_URL     = 'https://realtime.gtfs.de/realtime-free.pb';
 const DFR_DODP_FRESH = 1814400;       /* DODP-Zip zaehlt 21 Tage als frisch */
@@ -2484,7 +2488,7 @@ function dfr_near_stops(DfrIdx $ix, float $lat, float $lon, int $radius, int $ma
             fclose($fh);
         }
     }
-    usort($out, fn($a, $b) => $a[3] <=> $b[3]);
+    usort($out, fn($a, $b) => [$a[3], $a[2], $a[0]] <=> [$b[3], $b[2], $b[0]]);
     $ix->nearCache[$key] = $out;
     return array_slice($out, 0, $maxN);
 }
