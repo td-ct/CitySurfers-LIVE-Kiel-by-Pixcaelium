@@ -1,9 +1,9 @@
 # AGENTS.md - Projektkontext CitySurfers LIVE @ Kiel by Pixcaelium
 
 Diese Datei haelt den wesentlichen Projektzustand, die Architektur, die Arbeitskonventionen
-und das Backlog fuer Coding-Agents (Mistral Code) fest. Stand: 26.12.2026.
+und das Backlog fuer Coding-Agents (Mistral Code) fest. Stand: 27.12.2026.
 Vollstaendige Versions-Changelogs: delfirouting.php Dateikopf (Server, komplette v0.2.x-Serie),
-App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintrag v1.6.95).
+App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintrag v1.6.96).
 
 ## 1. Projekt
 
@@ -36,7 +36,7 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 
 - SemVar-Variante: v0.x.x = Pre-Release. Major- und Minor-Spruenge NUR auf Timos Kommando,
   Patch-Versionen macht der Agent selbst. Start v0.1.0, production-Branch = main.
-- App: aktuell v1.6.95 / versionCode 223. Naechstes: v1.6.96 / versionCode 224.
+- App: aktuell v1.6.96 / versionCode 224. Naechstes: v1.6.97 / versionCode 225.
 - Server: aktuell v0.2.37. Naechstes: v0.2.38.
 - Bei JEDEM Versionssprung mitpflegen: android/app/build.gradle (versionCode/versionName),
   DFR_V + Kopfzeile + Changelog-Eintrag in delfirouting.php.
@@ -59,6 +59,10 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
   Stuttgart = VVS; Dresden = DVB; sonst bundesweit nah.sh (Maske 511). Vierte/fuenfte LED-Kette
   zeigt je Dienst eine LED, Aufklapp-Liste im Ueber-Reiter.
 - Fern-Stationssuche ab 3 Buchstaben ueber nah.sh-LocMatch (Typ S, Treffer unter den Kieler Ergebnissen).
+- Abfahrtstafeln seit v1.6.96: HAFAS-Boards standardmäßig auf die ausgewaehlte Elternstation ueber
+  mMastLocX/globalIdL begrenzt, nicht ueber Name oder Umkreis. Die Option 📍 Umgebung je Reiter zeigt
+  Zusatzabfahrten in separaten auswählbaren Stationsgruppen. Zusammengehörige Steige bleiben ueber die
+  Parent-ID gruppiert, zum Beispiel An der Au mit zwei und Schneiderkamp mit vier Steigen.
 - Mikromobility: Stationssuche mischt Donkey-Stationen unter, MM-Routing-Dialog mit Stations-/Rad-Auswahl,
   Miet-Deeplinks, Akku-Filtern; Bugreport schickt offene Reiter als Gruppen.
 - Abfahrtsalarme: Android-seitig, Geofencing + Alarm-Services, je Alarm-Art eigene Small-Icons
@@ -151,11 +155,11 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 - Patch-Pitfalls: Einfuege-Indizes erst NACH allen frueheren Einfuegungen berechnen;
   Klammer-Pruefung bei Teilbloecken als NETTO-Bilanz Alt vs. Neu vergleichen, nicht gegen null.
 
-## 8. Stand 26.12.2026
+## 8. Stand 27.12.2026
 
-- Arbeitsstand: delfirouting v0.2.37 und App v1.6.95 / versionCode 223. PHP 8.4-Lint,
-  neue und bestehende Server-Regressionstests, achtzehn JavaScript-Tests und DODP-Abnahmetests
-  sind lokal erfolgreich. Der APK-Build der App v1.6.95 steht nach dem Push an; Java und
+- Arbeitsstand: delfirouting v0.2.37 und App v1.6.96 / versionCode 224. PHP 8.4-Lint,
+  neue und bestehende Server-Regressionstests, achtundzwanzig JavaScript-Tests und DODP-Abnahmetests
+  sind lokal erfolgreich. Der APK-Build der App v1.6.96 steht nach dem Push an; Java und
   Android-SDK fehlen fuer einen lokalen Build.
 - Router-Patch v0.2.37: Vor dem Upload wählte die zweite Kontrollkoordinate 54.35522,10.07167
   noch Stop 278622 statt 306993. Nach dem Upload sind beide dep-Aufrufe aus der Patch-Anleitung
@@ -172,6 +176,10 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
   die Zeit mit Status zweizeilig links unter dem Label; Buszeilen und Routing bleiben unveraendert.
   RE70 am 26.12. um 23:08 hat in DELFI 011238, angezeigt Zug-Nr. 11238. Ein erneuter HAFAS-
   Live-Abruf um 23:10 lieferte HAMM Internal Server Error, daher kein neuer Live-Abgleich.
+- Stationsboards seit v1.6.96: Echte NAH.SH-Antworten bestaetigen die Parent-Filterung. Kiel ZOB
+  behielt 36 eigene Busabfahrten aus 100 Eintraegen, 64 Hbf-Zugabfahrten wurden ausgeschlossen.
+  An der Au blieben 100/100 Eintraege mit beiden Steigen, Schneiderkamp 100/100 mit allen vier Steigen.
+  Die Umgebungsoption zeigt andere Parent-IDs als eigene Gruppen mit auswählbarem Stationskopf.
 - Live-Index dodp_20261221 hat trnumber.bin; in der Hamburg-Hbf-Stichprobe enthielten 121/121
   Abfahrten trainNumber. 50/50 ueber Zeit und Richtung zugeordnete Fahrten stimmten nach Entfernen
   fuehrender Nullen mit HAFAS matchId ueberein; sechs Fernzuege auch mit prod.name/number.
@@ -187,12 +195,12 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
    fuehrendem 2 bewusst behandeln, nicht weltweit einfach Nullen entfernen.
 2. Gattungs-Labels getrennt reparieren: RJ 174 erscheint derzeit als ICE 27, weil DFR_TRAIN_PRE allein
    aus route_type 101/102 ableitet. Zugnummer und Linienlabel nicht wieder vermischen.
-3. App v1.6.96-Kandidat (NUR Idee, nie beauftragt): Zwei-Farb-Strahl - GPS-Strahl blau/lila plus
+3. App v1.6.97-Kandidat (NUR Idee, nie beauftragt): Zwei-Farb-Strahl - GPS-Strahl blau/lila plus
    gruener Bus-Fortschritts-Teilstrahl durch die Knoten.
 4. Strahl-Verhalten v1.6.91 von Timo im naechsten Bus-Ritt testen (Einstieg, kontinuierlicher
    Strahl, pendelnde Spitze, ~-Zeiten, kein Blinken). Web-Version jeweils erst nach seinem Upload.
 5. Feature-Liste im Ueber-Reiter der App hat weiterhin eine Luecke bei v1.6.84-91; neuester Eintrag ist
-   jetzt v1.6.95. Aeltere Versionen bei Bedarf nachpflegen.
+   jetzt v1.6.96. Aeltere Versionen bei Bedarf nachpflegen.
 6. Timo kann aufraeumen: alter Index backup_dodp_20261123 (ca. 215 MB) und Branch dfr-lint
    (leer, Workflow laeuft laengst auf main).
 7. Berlin-Binnen-Routings brauchen 18-25 s gegen den 25-s-Timeout (v0.2.14-Kostfall-Klasse;
@@ -206,7 +214,7 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 
 ## 10. Verifikations- und Testrezepte
 
-- Regressionstests: node --test tests/train-number.test.js tests/departure-anchor.test.js tests/train-row-layout.test.js, php tests/dfr-train-number-test.php
+- Regressionstests: node --test tests/*.test.js, php tests/dfr-train-number-test.php
   und php tests/dfr-route-number-test.php. DODP-Abnahme mit
   `python3 tests/dfr-route-number-dodp-test.py --zip <dodp.zip> --mannheim-before <vor.json`
   optional ergaenzen um `--mannheim-after <opt-in.json> --mannheim-optout-after <opt-out.json>`.
@@ -234,6 +242,10 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 - v1.6.91 (vc 219): Strahl ab Einstiegs-Station (tripBeamBoard) kontinuierlich bis zur pendelnden
   GPS-Spitze, keine Segment-Restarts; Wechsel-Blinken der Zeitanzeige entfernt; alle Ungefaehr-
   Zeichen durch ~ ersetzt; Hilfe-Satz aktualisiert.
+- v1.6.96 (vc 224): HAFAS-Abfahrtstafeln standardmäßig exakt auf die ausgewählte Elternstation
+  begrenzt. Option 📍 Umgebung mit separaten, auswählbaren Stationsgruppen und je Reiter gespeichertem
+  Zustand. Parent-Gruppierung erhält An der Au und Schneiderkamp vollständig; Paginierung und Alarme
+  filtern erst nach den Rohseiten. Zehn neue Tests, insgesamt 28 JavaScript-Tests.
 - v1.6.95 (vc 223): Zugnummern auch aus HAFAS-Live-Boards via matchId, prod.number als
   Fallback. Erkannte Zugzeilen in den Abfahrtsuebersichten sind zweizeilig: Linienlabel und
   Zugnummer blau oben, Abfahrtszeit mit Status links darunter. Sieben neue Tests fuer
