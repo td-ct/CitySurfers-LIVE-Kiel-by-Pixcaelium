@@ -3,7 +3,7 @@
 Diese Datei haelt den wesentlichen Projektzustand, die Architektur, die Arbeitskonventionen
 und das Backlog fuer Coding-Agents (Mistral Code) fest. Stand: 26.12.2026.
 Vollstaendige Versions-Changelogs: delfirouting.php Dateikopf (Server, komplette v0.2.x-Serie),
-App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintrag v1.6.92).
+App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintrag v1.6.93).
 
 ## 1. Projekt
 
@@ -36,7 +36,7 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 
 - SemVar-Variante: v0.x.x = Pre-Release. Major- und Minor-Spruenge NUR auf Timos Kommando,
   Patch-Versionen macht der Agent selbst. Start v0.1.0, production-Branch = main.
-- App: aktuell v1.6.92 / versionCode 220. Naechstes: v1.6.93 / versionCode 221.
+- App: aktuell v1.6.93 / versionCode 221. Naechstes: v1.6.94 / versionCode 222.
 - Server: aktuell v0.2.36. Naechstes: v0.2.37.
 - Bei JEDEM Versionssprung mitpflegen: android/app/build.gradle (versionCode/versionName),
   DFR_V + Kopfzeile + Changelog-Eintrag in delfirouting.php.
@@ -116,9 +116,11 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
   ohne trainNumbers=1 bleiben die Fachdaten unveraendert. Ausgaben: stopcatalog, dep-Board, trip
   und seit v0.2.35 auch jny-Legs der Routing-Antwort. Der Cache trennt beide Opt-in-Varianten.
 - Datenlage seit v0.2.35: Bei DB ist trip_short_name typischerweise die nullgepolsterte oeffentliche
-  Zugnummer (000506 = ICE 506), nicht generell ein opaker Code. App v1.6.92 zeigt zunaechst nur bei
-  numerischen ICE/IC-Linienlabels "Zug-Nr. ..." an; Duplikate, fehlende Werte, Regionalverkehr und
-  andere Betreiber bleiben ohne Zusatz. Seit v0.2.36 liefert &routeNumbers=1 zusaetzlich
+  Zugnummer (000506 = ICE 506), nicht generell ein opaker Code. App v1.6.93 zeigt bei eindeutig
+  erkannten Bahnlabels (u.a. ICE/IC/EC/EN/NJ/RJ/RE/RB/MEX/S) "Zug-Nr. ..." an und ergaenzt bei
+  anderen Linien eine abweichende routeNumber als "Linie ...". Duplikate und fehlende Werte bleiben
+  ohne Zusatz; nicht erkannte Labels und Bus-interne Fahrtcodes werden nicht als Zugnummer ausgegeben.
+  Seit v0.2.36 liefert &routeNumbers=1 zusaetzlich
   routeNumber als String aus trips.txt:route_id -> routes.txt:route_id -> route_short_name;
   line und trainNumber bleiben unveraendert, unbekannte Nummern entfallen. Quelle, Binärformat,
   Deployment und Abnahmetests: docs/delfirouting-route-numbers.md. Separater offener Label-Fehler: RJ 174
@@ -149,12 +151,13 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 
 ## 8. Stand 26.12.2026
 
-- Arbeitsstand: delfirouting v0.2.36 und App v1.6.92 / versionCode 220. PHP 8.4-Lint,
-  neue und bestehende Server-Regressionstests, sechs JavaScript-Tests und DODP-Abnahmetests
-  sind lokal erfolgreich. APK-Build der App v1.6.92 weiter ausstehend; fuer diese
-  Server-only-Aenderung ist kein zusaetzlicher APK-Build noetig.
-- Live-Server: v0.2.35; v0.2.36 wird mit Timos naechstem Upload-Lauf wirksam. Vor der ersten
-  routeNumbers-Abfrage dort einmal `php delfirouting.php relbl=1` mit passendem DODP-Zip ausfuehren.
+- Arbeitsstand: delfirouting v0.2.36 und App v1.6.93 / versionCode 221. PHP 8.4-Lint,
+  neue und bestehende Server-Regressionstests, acht JavaScript-Tests und DODP-Abnahmetests
+  sind lokal erfolgreich. Der APK-Build der App v1.6.93 steht nach dem Push an; Java und
+  Android-SDK fehlen fuer einen lokalen Build.
+- Live-Server: v0.2.36 mit neu gebauter trroute.bin produktiv verifiziert. Mannheim lieferte
+  mit beiden Opt-ins 1.800 Abfahrten und 1.800 routeNumber-Werte, ohne routeNumbers weiterhin
+  1.800 Abfahrten und kein routeNumber-Feld; alle bisherigen Felder blieben unveraendert.
 - Live-Index dodp_20261221 hat trnumber.bin; in der Hamburg-Hbf-Stichprobe enthielten 121/121
   Abfahrten trainNumber. 50/50 ueber Zeit und Richtung zugeordnete Fahrten stimmten nach Entfernen
   fuehrender Nullen mit HAFAS matchId ueberein; sechs Fernzuege auch mit prod.name/number.
@@ -164,17 +167,18 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 
 ## 9. Offene Aufgaben / Backlog (zurueckgestellt waehrend der Entwicklung)
 
-1. trainNumber fuer Regionalverkehr und weitere Betreiber freigeben: agency_id im Import mitfuehren,
-   Betreiberegeln und Stichproben gegen HAFAS/SIRI/OpenBoards ergaenzen. AKN-Sonderfall mit verlorenem
+1. trainNumber fuer weitere, bisher nicht eindeutig erkannte Bahnlabels und Betreiber freigeben:
+   agency_id im Import mitfuehren, Betreiberegeln und Stichproben gegen HAFAS/SIRI/OpenBoards
+   ergaenzen. Die App verwendet bis dahin konservative Labelregeln. AKN-Sonderfall mit verlorenem
    fuehrendem 2 bewusst behandeln, nicht weltweit einfach Nullen entfernen.
 2. Gattungs-Labels getrennt reparieren: RJ 174 erscheint derzeit als ICE 27, weil DFR_TRAIN_PRE allein
    aus route_type 101/102 ableitet. Zugnummer und Linienlabel nicht wieder vermischen.
-3. App v1.6.93-Kandidat (NUR Idee, nie beauftragt): Zwei-Farb-Strahl - GPS-Strahl blau/lila plus
+3. App v1.6.94-Kandidat (NUR Idee, nie beauftragt): Zwei-Farb-Strahl - GPS-Strahl blau/lila plus
    gruener Bus-Fortschritts-Teilstrahl durch die Knoten.
 4. Strahl-Verhalten v1.6.91 von Timo im naechsten Bus-Ritt testen (Einstieg, kontinuierlicher
    Strahl, pendelnde Spitze, ~-Zeiten, kein Blinken). Web-Version jeweils erst nach seinem Upload.
 5. Feature-Liste im Ueber-Reiter der App hat weiterhin eine Luecke bei v1.6.84-91; neuester Eintrag ist
-   jetzt v1.6.92. Aeltere Versionen bei Bedarf nachpflegen.
+   jetzt v1.6.93. Aeltere Versionen bei Bedarf nachpflegen.
 6. Timo kann aufraeumen: alter Index backup_dodp_20261123 (ca. 215 MB) und Branch dfr-lint
    (leer, Workflow laeuft laengst auf main).
 7. Berlin-Binnen-Routings brauchen 18-25 s gegen den 25-s-Timeout (v0.2.14-Kostfall-Klasse;
@@ -182,8 +186,9 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 8. nah.sh-Vergleichsmessungen kann nur Timo selbst fahren (Zugangs-/Testkontext).
 9. 240er-Benchmark-Matrix (Shell-Skript, liegt im Google-Drive-Ordner _MISTRAL) gegen neue Staende
    wiederholen, wenn sich die Engine aendert.
-10. routeNumber-Anzeige in CitySurfers/TransFinitLauncher ist ein separater spaeterer App-Schritt,
-    erst nachdem v0.2.36 mit neu gebauter trroute.bin auf dem Server liegt.
+10. Fuer eine vollstaendig typisierte Bahn-/Bus-Unterscheidung koennte der Router route_type als
+    additives Opt-in-Feld liefern. Bis dahin zeigt CitySurfers Zugnummern nur bei konservativ
+    erkannten Bahnlabels und keine Bus-internen Fahrtcodes. TransFinitLauncher ist separat.
 
 ## 10. Verifikations- und Testrezepte
 
@@ -215,6 +220,10 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 - v1.6.91 (vc 219): Strahl ab Einstiegs-Station (tripBeamBoard) kontinuierlich bis zur pendelnden
   GPS-Spitze, keine Segment-Restarts; Wechsel-Blinken der Zeitanzeige entfernt; alle Ungefaehr-
   Zeichen durch ~ ersetzt; Hilfe-Satz aktualisiert.
+- v1.6.93 (vc 221): routeNumbers=1 in den delfirouting-App-Abfragen mit Nummernanzeige; Zugnummern
+  auch fuer erkannte Regional- und weitere Bahnlabels, abweichende routeNumber als "Linie ..." bei
+  Fernbussen und anderen Linien. Stringwerte wie 027/N7109 bleiben erhalten, Duplikate, fehlende Werte,
+  unsichere Labels und Bus-interne Fahrtcodes bleiben ohne Zusatz; acht JavaScript-Regressionstests.
 - v1.6.92 (vc 220): trainNumber in delfirouting-Routing-Legs und App-Abfragen; numerische ICE/IC-Anzeige
   mit Zug-Nr. nach Entfernen fuehrender Nullen, Opt-in-getrennter Cache und Fallback fuer alle anderen
   Linien/Betreiber. Datenlage und RJ/ICE-Label-Sonderfall dokumentiert.
