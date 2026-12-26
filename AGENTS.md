@@ -3,7 +3,7 @@
 Diese Datei haelt den wesentlichen Projektzustand, die Architektur, die Arbeitskonventionen
 und das Backlog fuer Coding-Agents (Mistral Code) fest. Stand: 26.12.2026.
 Vollstaendige Versions-Changelogs: delfirouting.php Dateikopf (Server, komplette v0.2.x-Serie),
-App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintrag v1.6.93).
+App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintrag v1.6.94).
 
 ## 1. Projekt
 
@@ -36,7 +36,7 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 
 - SemVar-Variante: v0.x.x = Pre-Release. Major- und Minor-Spruenge NUR auf Timos Kommando,
   Patch-Versionen macht der Agent selbst. Start v0.1.0, production-Branch = main.
-- App: aktuell v1.6.93 / versionCode 221. Naechstes: v1.6.94 / versionCode 222.
+- App: aktuell v1.6.94 / versionCode 222. Naechstes: v1.6.95 / versionCode 223.
 - Server: aktuell v0.2.36. Naechstes: v0.2.37.
 - Bei JEDEM Versionssprung mitpflegen: android/app/build.gradle (versionCode/versionName),
   DFR_V + Kopfzeile + Changelog-Eintrag in delfirouting.php.
@@ -151,13 +151,16 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 
 ## 8. Stand 26.12.2026
 
-- Arbeitsstand: delfirouting v0.2.36 und App v1.6.93 / versionCode 221. PHP 8.4-Lint,
-  neue und bestehende Server-Regressionstests, acht JavaScript-Tests und DODP-Abnahmetests
-  sind lokal erfolgreich. Der APK-Build der App v1.6.93 steht nach dem Push an; Java und
+- Arbeitsstand: delfirouting v0.2.36 und App v1.6.94 / versionCode 222. PHP 8.4-Lint,
+  neue und bestehende Server-Regressionstests, elf JavaScript-Tests und DODP-Abnahmetests
+  sind lokal erfolgreich. Der APK-Build der App v1.6.94 steht nach dem Push an; Java und
   Android-SDK fehlen fuer einen lokalen Build.
 - Live-Server: v0.2.36 mit neu gebauter trroute.bin produktiv verifiziert. Mannheim lieferte
   mit beiden Opt-ins 1.800 Abfahrten und 1.800 routeNumber-Werte, ohne routeNumbers weiterhin
   1.800 Abfahrten und kein routeNumber-Feld; alle bisherigen Felder blieben unveraendert.
+- Past-Abfrage 26.12.2026 ab 18:00 Uhr: Der Router lieferte 14 Fahrten ab 18:04. Der bisherige
+  Live-Filter entfernte sie bei Betrachtung um 22:41 wieder. Seit App v1.6.94 zeigt nur die
+  explizit zeitverankerte Liste diese vergangenen Fahrplanfahrten; „Jetzt“ bleibt unveraendert.
 - Live-Index dodp_20261221 hat trnumber.bin; in der Hamburg-Hbf-Stichprobe enthielten 121/121
   Abfahrten trainNumber. 50/50 ueber Zeit und Richtung zugeordnete Fahrten stimmten nach Entfernen
   fuehrender Nullen mit HAFAS matchId ueberein; sechs Fernzuege auch mit prod.name/number.
@@ -173,12 +176,12 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
    fuehrendem 2 bewusst behandeln, nicht weltweit einfach Nullen entfernen.
 2. Gattungs-Labels getrennt reparieren: RJ 174 erscheint derzeit als ICE 27, weil DFR_TRAIN_PRE allein
    aus route_type 101/102 ableitet. Zugnummer und Linienlabel nicht wieder vermischen.
-3. App v1.6.94-Kandidat (NUR Idee, nie beauftragt): Zwei-Farb-Strahl - GPS-Strahl blau/lila plus
+3. App v1.6.95-Kandidat (NUR Idee, nie beauftragt): Zwei-Farb-Strahl - GPS-Strahl blau/lila plus
    gruener Bus-Fortschritts-Teilstrahl durch die Knoten.
 4. Strahl-Verhalten v1.6.91 von Timo im naechsten Bus-Ritt testen (Einstieg, kontinuierlicher
    Strahl, pendelnde Spitze, ~-Zeiten, kein Blinken). Web-Version jeweils erst nach seinem Upload.
 5. Feature-Liste im Ueber-Reiter der App hat weiterhin eine Luecke bei v1.6.84-91; neuester Eintrag ist
-   jetzt v1.6.93. Aeltere Versionen bei Bedarf nachpflegen.
+   jetzt v1.6.94. Aeltere Versionen bei Bedarf nachpflegen.
 6. Timo kann aufraeumen: alter Index backup_dodp_20261123 (ca. 215 MB) und Branch dfr-lint
    (leer, Workflow laeuft laengst auf main).
 7. Berlin-Binnen-Routings brauchen 18-25 s gegen den 25-s-Timeout (v0.2.14-Kostfall-Klasse;
@@ -192,7 +195,7 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 
 ## 10. Verifikations- und Testrezepte
 
-- Regressionstests: node --test tests/train-number.test.js, php tests/dfr-train-number-test.php
+- Regressionstests: node --test tests/train-number.test.js tests/departure-anchor.test.js, php tests/dfr-train-number-test.php
   und php tests/dfr-route-number-test.php. DODP-Abnahme mit
   `python3 tests/dfr-route-number-dodp-test.py --zip <dodp.zip> --mannheim-before <vor.json`
   optional ergaenzen um `--mannheim-after <opt-in.json> --mannheim-optout-after <opt-out.json>`.
@@ -220,6 +223,9 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 - v1.6.91 (vc 219): Strahl ab Einstiegs-Station (tripBeamBoard) kontinuierlich bis zur pendelnden
   GPS-Spitze, keine Segment-Restarts; Wechsel-Blinken der Zeitanzeige entfernt; alle Ungefaehr-
   Zeichen durch ~ ersetzt; Hilfe-Satz aktualisiert.
+- v1.6.94 (vc 222): Fix fuer ausdruecklich zeitverankerte Abfahrtslisten in der Vergangenheit.
+  Der Live-Filter fuer abgefahrene Verbindungen wird nur dort ausgelassen; „Jetzt“ behält die
+  bisherige Drei-Minuten-Grenze. Drei Regressionstests decken Past-, Live- und Grenzwert ab.
 - v1.6.93 (vc 221): routeNumbers=1 in den delfirouting-App-Abfragen mit Nummernanzeige; Zugnummern
   auch fuer erkannte Regional- und weitere Bahnlabels, abweichende routeNumber als "Linie ..." bei
   Fernbussen und anderen Linien. Stringwerte wie 027/N7109 bleiben erhalten, Duplikate, fehlende Werte,
