@@ -3,7 +3,7 @@
 Diese Datei haelt den wesentlichen Projektzustand, die Architektur, die Arbeitskonventionen
 und das Backlog fuer Coding-Agents (Mistral Code) fest. Stand: 26.12.2026.
 Vollstaendige Versions-Changelogs: delfirouting.php Dateikopf (Server, komplette v0.2.x-Serie),
-App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (endet bei v1.6.83).
+App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintrag v1.6.92).
 
 ## 1. Projekt
 
@@ -20,7 +20,7 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (endet bei v1.6
   geo:/osmand:-Intents), AlarmReceiver.kt, AlarmLocService.kt, GeofenceStore (Abfahrtsalarme).
   versionCode/versionName NUR in android/app/build.gradle (WIRK-Pfad; NICHT app/build.gradle im Root).
 - delfirouting.php: eigenes deutschlandweites Tuer-zu-Tuer-Routing aus DELFI/DODP-Fahrplandaten,
-  aktuell v0.2.34. Architektur-Doku und kompletter Changelog stehen im Dateikopf.
+  aktuell v0.2.35. Architektur-Doku und kompletter Changelog stehen im Dateikopf.
 - donkeyproxy.php: Donkey-Leihrad-Proxy, haelt donkeynames.json (Stationsnamen-Cache) neben sich.
 - gtfsproxy.php: gtfs.de-Echtzeit-Overlay fuer geplante Fern-Abfahrten.
 - delfiproxy.php: aelterer DELFI-Proxy (22.11.2026).
@@ -36,8 +36,8 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (endet bei v1.6
 
 - SemVar-Variante: v0.x.x = Pre-Release. Major- und Minor-Spruenge NUR auf Timos Kommando,
   Patch-Versionen macht der Agent selbst. Start v0.1.0, production-Branch = main.
-- App: aktuell v1.6.91 / versionCode 219. Naechstes: v1.6.92 / versionCode 220.
-- Server: aktuell v0.2.34. Naechstes: v0.2.35.
+- App: aktuell v1.6.92 / versionCode 220. Naechstes: v1.6.93 / versionCode 221.
+- Server: aktuell v0.2.35. Naechstes: v0.2.36.
 - Bei JEDEM Versionssprung mitpflegen: android/app/build.gradle (versionCode/versionName),
   DFR_V + Kopfzeile + Changelog-Eintrag in delfirouting.php.
 - Fertige Dateien IMMER direkt auf main pushen, ohne Nachfrage (Timos Upload-Skript zieht sich main).
@@ -92,8 +92,9 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (endet bei v1.6
   mehr zum Index, wird trnumber uebersprungen und trline trotzdem erneuert.
 - Weitere Modi: probe=1 (inkl. rcache-Selbsttest mit php_uid/apcu/err), diag=1 (Tiefendiagnose),
   warm=1. CLI-Args OHNE "?" und OHNE "&" (php delfirouting.php import=1 budget=0).
-- Ergebnis-Cache rcache: APCu + Datei-Shards, DFR_RC_TTL = 600 s, Key enthaelt DFR_V (Versionssprung
-  leert den Cache automatisch). Nur der Routing-Modus wird gecacht.
+- Ergebnis-Cache rcache: APCu + Datei-Shards, DFR_RC_TTL = 600 s, Key enthaelt DFR_V und das
+  trainNumbers-Opt-in (Versionssprung leert den Cache automatisch, Antworten mit und ohne Zugnummer
+  werden getrennt). Nur der Routing-Modus wird gecacht.
 - Zeitbudget 25 s je Query, Early-Exit 12 s nach erster Zielankunft, KEIN set_time_limit im Web-Pfad
   (nur die bestehenden CLI-Stellen duerfen).
 - Engine: multiplelokale RMX-CSA-Variante mit Wellen; muster-bewusster Scan (erste Abfahrt je
@@ -108,12 +109,16 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (endet bei v1.6
 - Stops: stopsearch=<name>&limit=1..50, stopnear=lat,lon&r=50..5000&limit=1..50,
   stopcatalog=lat,lon | stopnr=<nr> mit days=1..N, lines=A,B (Filter auf Routenlabel),
   destination=lat,lon (nur Fahrten, die das Ziel bedienen; Antwort-Flag destinationFiltered)
-- Seit v0.2.34 OPT-IN: &trainNumbers=1 liefert je Abfahrt zusaetzlich trainNumber (oeffentliche
-  Zugnummer aus trips.txt:trip_short_name). line bleibt die Routennummer und der Matching-Key
-  fuer Filter/Alarme (UNVERAENDERT); ohne trainNumbers=1 bleiben alle Antworten byte-gleich.
-  Ausgaben mit Feld: stopcatalog, dep-Board, trip=... (Verbindungs-Legs noch NICHT).
-  Client-Formatierung: beide gleich -> eine Nummer, verschieden -> "ZUGNUMMER (ROUTENNUMMER)",
-  fehlend -> bisherige line.
+- Seit v0.2.34 OPT-IN: &trainNumbers=1 liefert zusaetzlich trainNumber als unveraenderten Rohwert
+  aus trips.txt:trip_short_name. line bleibt der Matching-Key fuer Filter/Alarme (UNVERAENDERT);
+  ohne trainNumbers=1 bleiben die Fachdaten unveraendert. Ausgaben: stopcatalog, dep-Board, trip
+  und seit v0.2.35 auch jny-Legs der Routing-Antwort. Der Cache trennt beide Opt-in-Varianten.
+- Datenlage seit v0.2.35: Bei DB ist trip_short_name typischerweise die nullgepolsterte oeffentliche
+  Zugnummer (000506 = ICE 506), nicht generell ein opaker Code. App v1.6.92 zeigt zunaechst nur bei
+  numerischen ICE/IC-Linienlabels "Zug-Nr. ..." an; Duplikate, fehlende Werte, Regionalverkehr und
+  andere Betreiber bleiben ohne Zusatz. Fuer weitere Betreiber sind agency_id und Ausnahmeregeln
+  noetig (AKN-Verlust einer fuehrenden 2 dokumentiert). Separater offener Label-Fehler: RJ 174
+  erscheint als ICE 27, weil das Gattungspraefix allein aus route_type abgeleitet wird.
 
 ## 7. Arbeitskonventionen fuer Agents
 
@@ -140,30 +145,30 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (endet bei v1.6
 
 ## 8. Stand 26.12.2026
 
-- main: delfirouting v0.2.34 (Commit 4c85d496, php -l sauber 16:56:20Z);
-  App v1.6.91 / versionCode 219 (Build #414 SUCCESS, Release android-latest frisch 23.12. 20:40:33Z).
-- Live-Server: noch v0.2.33 (v0.2.34 wirksam mit Timos naechstem Upload-Lauf).
-- Live-Index dodp_20261221 hat NOCH KEINE trnumber.bin (mit v0.2.29 gebaut); das trainNumber-Feld
-  fehlt daher live still, bis einmal relbl=1 gelaufen ist (Rueckwaertskompatibilitaet by design).
-- Live verifiziert: Hamburg Hbf -> Berlin Di 07:00 = DIREKT-ICE 27, 07:33->09:24, 144 min, 0 Umstieg;
-  Kiel-Queries 3,4-3,8 s frisch; ICE-Labels korrekt ("ICE 28" 16x am HH Hbf); destination-Filter
-  produktionsreif.
+- Arbeitsstand: delfirouting v0.2.35 und App v1.6.92 / versionCode 220. PHP 8.4-Lint,
+  Server-Regressionstest, sechs JavaScript-Tests und node --check fuer das komplette Inline-Script
+  sind lokal erfolgreich. APK-Build noch ausstehend.
+- Live-Server: v0.2.34; v0.2.35 wird mit Timos naechstem Upload-Lauf wirksam.
+- Live-Index dodp_20261221 hat trnumber.bin; in der Hamburg-Hbf-Stichprobe enthielten 121/121
+  Abfahrten trainNumber. 50/50 ueber Zeit und Richtung zugeordnete Fahrten stimmten nach Entfernen
+  fuehrender Nullen mit HAFAS matchId ueberein; sechs Fernzuege auch mit prod.name/number.
+- Weiterhin verifiziert: Hamburg Hbf -> Berlin Di 07:00 = DIREKT-ICE 27, 07:33->09:24, 144 min,
+  0 Umstieg; Kiel-Queries 3,4-3,8 s frisch; destination-Filter produktionsreif. Nicht verallgemeinern:
+  RJ 174 wurde gleichzeitig als ICE 27 gelabelt, die Zugnummer 000174 stimmte dagegen.
 
 ## 9. Offene Aufgaben / Backlog (zurueckgestellt waehrend der Entwicklung)
 
-1. trainNumber WIRKSAM machen: nach Timos naechstem Upload EINMAL auf dem Server
-   sudo -u www-data php delfirouting.php relbl=1 laufen lassen (Antwort: trnumber:"ok").
-   DANACH Datenqualitaet pruefen: Vorbehalt aus dem 22.12.-Befund, dass DODP trip_short_name teils
-   opake Codes (z. B. 078968) statt echter Zugnummern enthaelt; Timos neue Spec erwartet echte
-   Nummern (ICE 104, ECE 4). Falls Codes kommen: Quelle wechseln und Timo melden.
-2. trainNumber optional auch in Verbindungs-Legs ausgeben (dfr_route-Signatur muesste dafuer
-   erweitert werden; aktuell nur stopcatalog/dep/trip).
-3. App v1.6.92-Kandidat (NUR Idee, nie beauftragt): Zwei-Farb-Strahl - GPS-Strahl blau/lila plus
+1. trainNumber fuer Regionalverkehr und weitere Betreiber freigeben: agency_id im Import mitfuehren,
+   Betreiberegeln und Stichproben gegen HAFAS/SIRI/OpenBoards ergaenzen. AKN-Sonderfall mit verlorenem
+   fuehrendem 2 bewusst behandeln, nicht weltweit einfach Nullen entfernen.
+2. Gattungs-Labels getrennt reparieren: RJ 174 erscheint derzeit als ICE 27, weil DFR_TRAIN_PRE allein
+   aus route_type 101/102 ableitet. Zugnummer und Linienlabel nicht wieder vermischen.
+3. App v1.6.93-Kandidat (NUR Idee, nie beauftragt): Zwei-Farb-Strahl - GPS-Strahl blau/lila plus
    gruener Bus-Fortschritts-Teilstrahl durch die Knoten.
 4. Strahl-Verhalten v1.6.91 von Timo im naechsten Bus-Ritt testen (Einstieg, kontinuierlicher
    Strahl, pendelnde Spitze, ~-Zeiten, kein Blinken). Web-Version jeweils erst nach seinem Upload.
-5. Feature-Liste im Ueber-Reiter der App endet bei v1.6.83 - juengere Versionen (v1.6.84-91)
-   bei Bedarf nachpflegen.
+5. Feature-Liste im Ueber-Reiter der App hat weiterhin eine Luecke bei v1.6.84-91; neuester Eintrag ist
+   jetzt v1.6.92. Aeltere Versionen bei Bedarf nachpflegen.
 6. Timo kann aufraeumen: alter Index backup_dodp_20261123 (ca. 215 MB) und Branch dfr-lint
    (leer, Workflow laeuft laengst auf main).
 7. Berlin-Binnen-Routings brauchen 18-25 s gegen den 25-s-Timeout (v0.2.14-Kostfall-Klasse;
@@ -174,6 +179,8 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (endet bei v1.6
 
 ## 10. Verifikations- und Testrezepte
 
+- Regressionstests: node --test tests/train-number.test.js und php tests/dfr-train-number-test.php;
+  zusaetzlich Inline-Script mit node --check pruefen.
 - Server-Selbsttest: ?probe=1 (liefert Version, Index, rcache-Selbsttest mit Rechten/APCu/Fehlern).
 - Kiel-Routing (Linie 22): ?from=54.34751,10.09477&to=54.35518,10.07141 (Kronshagen Vulkanweg ->
   Kiel An der Au).
@@ -197,7 +204,11 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (endet bei v1.6
 - v1.6.91 (vc 219): Strahl ab Einstiegs-Station (tripBeamBoard) kontinuierlich bis zur pendelnden
   GPS-Spitze, keine Segment-Restarts; Wechsel-Blinken der Zeitanzeige entfernt; alle Ungefaehr-
   Zeichen durch ~ ersetzt; Hilfe-Satz aktualisiert.
+- v1.6.92 (vc 220): trainNumber in delfirouting-Routing-Legs und App-Abfragen; numerische ICE/IC-Anzeige
+  mit Zug-Nr. nach Entfernen fuehrender Nullen, Opt-in-getrennter Cache und Fallback fuer alle anderen
+  Linien/Betreiber. Datenlage und RJ/ICE-Label-Sonderfall dokumentiert.
 
 Server-Historie: komplette v0.2.x-Serie im Kopf von delfirouting.php (v0.2.27 Zielfilter +
 ICE-Label, v0.2.28 probe-Selbsttest, v0.2.29 rcache-Wurzelfix DFR_RC_TTL, v0.2.30 Import-Haertung,
-v0.2.31 Typ-Praefixe + relbl, v0.2.32/33 muster-bewusster Scan, v0.2.34 opt-in trainNumber).
+v0.2.31 Typ-Praefixe + relbl, v0.2.32/33 muster-bewusster Scan, v0.2.34 opt-in trainNumber,
+v0.2.35 trainNumber in Routing-Legs + Cache-Trennung + Datenlagen-Korrektur).

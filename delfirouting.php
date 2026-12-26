@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 /**
- * delfirouting.php - v0.2.34
+ * delfirouting.php - v0.2.35
  * Eigenes deutschlandweites OEPNV-Routing (Tuer zu Tuer) aus DELFI-Fahrplandaten.
  * Primaerquelle ist das DODP-Gesamtdeutschland-Zip (opendata-oepnv.de,
  * Soll-Daten bis ca. 31.3.2027, einmaliger Vollbau mit 128-Tage-Bitmasken je
@@ -11,6 +11,21 @@ declare(strict_types=1);
  * Zubringer-/Ziellaeufe OSRM-geroutet (FOSSGIS, Fallback Luftlinie 1,3x mit
  * 5 km/h), Modi &vm=walk|bike|ebike|scoot (17/22/18 km/h, +2 min Handhabung).
  *
+ * v0.2.35 Zugnummern in Routing-Legs + Datenlagen-Korrektur (26.12.2026):
+ *   (1) dfr_route erhaelt das Opt-in und haengt trainNumber an jny-Legs an;
+ *   ohne trainNumbers=1 bleiben die Legs unveraendert. (2) Der Ergebnis-Cache
+ *   trennt Anfragen mit und ohne trainNumbers. (3) Datenabgleich Hamburg Hbf:
+ *   50/50 ueber Zeit und Richtung zugeordnete Fahrten stimmen nach Entfernen
+ *   fuehrender Nullen mit HAFAS matchId ueberein; sechs Fernzuege auch mit
+ *   prod.name/number. trip_short_name ist damit nicht generell unbrauchbar,
+ *   sondern bei DB typischerweise die nullgepolsterte oeffentliche Zugnummer.
+ *   (4) Die Anzeige bleibt Client-Sache und ist zunaechst auf numerische
+ *   ICE/IC-Linienlabels begrenzt. Regionalverkehr und andere Betreiber brauchen
+ *   eigene Betreiberegeln; fuer AKN ist beispielsweise ein verlorenes fuehrendes
+ *   2 dokumentiert. (5) Separater Label-Befund: RJ 174 erscheint als ICE 27,
+ *   weil DFR_TRAIN_PRE allein aus route_type ableitet; trainNumber 000174 ist
+ *   dagegen korrekt. Der Rohwert bleibt fuer Matching und spaetere Pruefung
+ *   unveraendert, die Anzeige normalisiert nur freigegebene numerische Werte.
  * v0.2.34 Zugnummern-Feld trainNumber (26.12.2026, Timo-Spec): line bleibt
  *   die Routennummer und damit der Matching-Key fuer CitySurfers-Filter,
  *   Zuordnungen und gespeicherte Alarme UNVERAENDERT; die oeffentliche
@@ -61,10 +76,11 @@ declare(strict_types=1);
  *   musterreichen Hubs Zeit; Early-Exit (12 s), Stagnations- und
  *   FinCut-Pruning und der 25-s-Timeout bleiben unveraendert wirksam.
  * v0.2.31 Zug-Label per Typ-Praefix + relbl=1 (22.12.2026, Timo-Datenfund):
- *   DODP codiert Fernverkehr als per-Nummern-Routen: route_short_name nur
- *   die Zugnummer (z.B. 162300_101 = 28 Richtung Muenchen Hbf), Long-Name
+ *   DODP codiert Fernverkehr als eigene Routen: route_short_name enthaelt
+ *   die Liniennummer (z.B. 162300_101 = 28 Richtung Muenchen Hbf), Long-Name
  *   LEER, Typ 101/102; daneben existieren per-Zug-Routen mit short_name
- *   "ICE". trip_short_name ist unbrauchbar (opake Codes wie 078968). Der
+ *   "ICE". trip_short_name wurde hier faelschlich als unbrauchbar eingestuft;
+ *   v0.2.35 dokumentiert die spaeter bestaetigte DB-Zugnummern-Semantik. Der
  *   v0.2.27-Fix (Buchstaben-Long-Name) trifft daher ins Leere. NEU:
  *   Numerische Route-Short-Names der Typen 101/102 bekommen den Praefix
  *   aus DFR_TRAIN_PRE (101 -> ICE, 102 -> IC), also "ICE 28"; numerische
@@ -519,7 +535,7 @@ declare(strict_types=1);
  * PHP pack:route N/V/n/v/P/g == Python struct '>I'/'<I'/'<H'/'<Q'/'<f'.
  */
 
-const DFR_V          = 'delfirouting 0.2.34';
+const DFR_V          = 'delfirouting 0.2.35';
 const DFR_TT_URL     = '';            /* DODP opendata-oepnv.de-Link (spaeter) */
 const DFR_RT_URL     = 'https://realtime.gtfs.de/realtime-free.pb';
 const DFR_DODP_FRESH = 1814400;       /* DODP-Zip zaehlt 21 Tage als frisch */
@@ -2796,7 +2812,8 @@ function dfr_rt_heur_apply(DfrIdx $ix, array $conns, array $cat): array {
  */
 function dfr_route(DfrIdx $ix, float $fLa, float $fLo, float $tLa, float $tLo,
     int $depMin, int $walkR, int $limit, array $delays, int $tEnd,
-    string $vm = 'walk', bool $dbgOn = false, ?array &$dbg = null): array {
+    string $vm = 'walk', bool $dbgOn = false, ?array &$dbg = null,
+    bool $trainNumbers = false): array {
     $accFrom = dfr_near_stops($ix, $fLa, $fLo, $walkR, DFR_ACC_MAX);
     $accTo = dfr_near_stops($ix, $tLa, $tLo, $walkR, DFR_ACC_MAX);
     if (!$accFrom || !$accTo) return ['err' => 'noaccess'];
@@ -3054,7 +3071,7 @@ function dfr_route(DfrIdx $ix, float $fLa, float $fLo, float $tLa, float $tLo,
                 $st = $steps[$i];
                 if ($st['k'] === 'jny') {
                     $dl = $delays[$st['trip']] ?? null;
-                    $legs[] = ['k' => 'jny',
+                    $leg = ['k' => 'jny',
                         'line' => dfr_trip_label($ix, $st['trip']),
                         'dir' => dfr_trip_headsign($ix, $st['trip']),
                         'from' => dfr_stop_name($ix, $st['stop']),
@@ -3067,6 +3084,10 @@ function dfr_route(DfrIdx $ix, float $fLa, float $fLo, float $tLa, float $tLo,
                             $st['stop'], $st['cur'], $st['dep'], $st['arr'],
                             ($dl !== null && $dl > 0) ? intdiv((int)$dl, 60) : 0),
                     ];
+                    if ($trainNumbers) {
+                        $leg += dfr_train_number_field($ix, (int)$st['trip'], ['trainNumbers' => 1]);
+                    }
+                    $legs[] = $leg;
                 } else {
                     $legs[] = ['k' => 'walk',
                         'from' => dfr_stop_name($ix, $st['from']),
@@ -3604,7 +3625,8 @@ function dfr_query_run(array $q): void {
     /* v0.2.18: Ergebnis-Cache (nur ohne dbg; err/Fehler werden nie gecacht) */
     $rcKey = null;
     if (!isset($q['dbg']))
-        $rcKey = dfr_rc_key($from, $to, $depMin, $walk, $limit, $vm, $ix->day);
+        $rcKey = dfr_rc_key($from, $to, $depMin, $walk, $limit, $vm, $ix->day,
+            !empty($q['trainNumbers']));
     if ($rcKey !== null) {
         $hit = dfr_rc_get($rcKey);
         if ($hit !== null) {
@@ -3635,7 +3657,7 @@ function dfr_query_run(array $q): void {
     $dbg = [];
     $wantDbg = isset($q['dbg']);
     $res = dfr_route($ix, $fLa, $fLo, $tLa, $tLo, $depMin, $walk, $limit, $delays,
-        (int)($t0 + DFR_TIMEOUT_S), $vm, $wantDbg, $dbg);   /* v0.2.4: microtime-Sekunden als FLOAT,
+        (int)($t0 + DFR_TIMEOUT_S), $vm, $wantDbg, $dbg, !empty($q['trainNumbers']));   /* v0.2.4: microtime-Sekunden als FLOAT,
                                           int-Parameter verlangte strict_types einen
                                           int-Cast (TypeError-Fix der Query-500er) */
     $ms = (int)round((microtime(true) - $t0) * 1000);
@@ -3659,7 +3681,7 @@ function dfr_query_run(array $q): void {
         $dayIx0 = $ix->dayIdx;
         $ix->dayIdx = $dayIx0 - 1;          /* nur fuer diesen Wellenlauf */
         $resA = dfr_route($ix, $fLa, $fLo, $tLa, $tLo, $depMin + 1440, $walk, $limit,
-            $delays, (int)($t0 + DFR_TIMEOUT_S), $vm, false, $dbgA);
+            $delays, (int)($t0 + DFR_TIMEOUT_S), $vm, false, $dbgA, !empty($q['trainNumbers']));
         $ix->dayIdx = $dayIx0;
         if (!isset($resA['err'])) {
             $hmShift = function (string $hm): string {
@@ -4185,9 +4207,9 @@ function dfr_stopcat_out(DfrIdx $ix, array $q): array {
 /* Schluessel: alle Parameter + IndexTag + DFR_V. Fehlschlag = null (dann
  * laeuft die Anfrage einfach unveraendert durch, Failsafe ohne Datei). */
 function dfr_rc_key(string $from, string $to, ?int $depMin, int $walk,
-    int $limit, string $vm, string $day): string {
+    int $limit, string $vm, string $day, bool $trainNumbers): string {
     return md5($from . '|' . $to . '|' . ($depMin ?? -1) . '|' . $walk . '|'
-        . $limit . '|' . $vm . '|' . $day . '|' . DFR_V);
+        . $limit . '|' . $vm . '|' . $day . '|' . ($trainNumbers ? '1' : '0') . '|' . DFR_V);
 }
 
 /* Treffer: komplettes Ergebnis-Array, sonst null. APCu zuerst, dann Datei. */
