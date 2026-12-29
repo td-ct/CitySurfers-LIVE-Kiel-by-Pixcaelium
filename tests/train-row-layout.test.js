@@ -141,6 +141,7 @@ function createRenderContext() {
   });
   vm.runInContext(sourceBetween('function dfrRailLabel(', 'function rtJnyHTML('), context);
   vm.runInContext(sourceBetween('function depWindow(', 'function earlierHTML('), context);
+  vm.runInContext(sourceBetween('function liveDepartureTargetMs(', 'function tripCountdownTargetMs('), context);
   vm.runInContext(sourceBetween('function busLinesHTML(', '// ---------- Folgefahrten'), context);
   return context;
 }
