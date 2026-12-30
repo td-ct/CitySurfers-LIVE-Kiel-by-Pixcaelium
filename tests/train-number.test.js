@@ -16,7 +16,9 @@ function sourceBetween(start, end) {
 
 const context = vm.createContext({
   rtStopNameHTML: value => String(value),
-  rtDelaySpan: () => ''
+  rtDelaySpan: () => '',
+  routeCdChipHTML: () => '',
+  hhmmAbsMs: () => null
 });
 vm.runInContext(sourceBetween('function escapeHtml(', 'setStatus(stops.length'), context);
 vm.runInContext(sourceBetween('function dfrRailLabel(', 'function rtJnyHTML('), context);

@@ -92,6 +92,7 @@ function createContext() {
     fetchNearbyDeps: () => {}
   });
   vm.runInContext(sourceBetween('function depWindow(', 'function earlierHTML('), context);
+  vm.runInContext(sourceBetween('function liveDepartureTargetMs(', 'function tripCountdownTargetMs('), context);
   vm.runInContext(sourceBetween('function busLinesHTML(', '// ---------- Folgefahrten'), context);
   vm.runInContext(sourceBetween('function renderStationPanel()', '// Kopf eines umschaltbaren Blocks'), context);
   return { context, view, past, future, rendered: () => rendered };

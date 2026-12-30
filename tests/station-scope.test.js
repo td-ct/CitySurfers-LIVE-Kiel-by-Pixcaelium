@@ -18,6 +18,15 @@ const HBF_LID = 'A=1@O=Kiel Hbf@X=10131427@Y=54314209@U=100@L=9049079@';
 const ZOB_LID = 'A=1@O=Kiel ZOB@X=10133531@Y=54316933@U=100@L=9049311@';
 const HAUPTBAHNHOF_LID = 'A=1@O=Kiel Hauptbahnhof@X=10130690@Y=54315503@U=100@L=9049076@';
 const fixedMs = Date.parse('2026-12-27T12:00:00Z');
+const RealDate = Date;
+class MockDate extends RealDate {
+  constructor(...args) {
+    super(...(args.length ? args : [fixedMs]));
+  }
+  static now() {
+    return fixedMs;
+  }
+}
 
 function parent(name, extId, dhid, lid, lat = 54.316, lon = 10.133) {
   return { name, extId, lid, globalIdL: [{ id: dhid, type: 'A' }], isMainMast: true, meta: true,
@@ -87,6 +96,7 @@ function mappingContext(res) {
 
 function nearbyContext() {
   const context = vm.createContext({
+    Date: MockDate,
     depAtAnchorMs: () => 0,
     depFilterOk: () => true,
     escapeHtml: value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
