@@ -1,7 +1,7 @@
 # AGENTS.md - Projektkontext CitySurfers LIVE @ Kiel by Pixcaelium
 
 Diese Datei haelt den wesentlichen Projektzustand, die Architektur, die Arbeitskonventionen
-und das Backlog fuer Coding-Agents (Mistral Code) fest. Stand: 29.12.2026.
+und das Backlog fuer Coding-Agents (Mistral Code) fest. Stand: 30.12.2026.
 Vollstaendige Versions-Changelogs: delfirouting.php Dateikopf (Server, komplette v0.2.x-Serie),
 App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintrag v1.6.97).
 
@@ -76,6 +76,9 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 - Sekunden-Countdowns seit v1.6.97: Stationsboard, Fahrtverlauf, Routen und erweiterte Halte nutzen die
   vorhandene CD_MAX_S=180-Grenze. Echte Live-Zielsekunden haben Vorrang, auch am GPS-Halt ohne eigene ETA;
   Gehzeitschätzungen bleiben in Minuten und Planminuten werden nicht als echte Echtzeitpraezision ausgegeben.
+- Routensuche seit v1.6.97: zusaetzliche Sortierung 🕒 Abfahrt ueber routeDepCompare, auch fuer Gruppen und
+  Direktwege. Frühere/Spätere schalten automatisch darauf um; routeMoreCons filtert Treffer ausserhalb der
+  Blatterrichtung und vergrossert den Suchsprung bei Dubletten, Luecken und reinen Fussweg-Seiten.
 - Bugreport/Support-Mail mit Geraete- und Reiterkontext.
 
 ## 6. Server delfirouting.php (Kurzfassung, Details im Dateikopf)
@@ -158,10 +161,10 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 - Patch-Pitfalls: Einfuege-Indizes erst NACH allen frueheren Einfuegungen berechnen;
   Klammer-Pruefung bei Teilbloecken als NETTO-Bilanz Alt vs. Neu vergleichen, nicht gegen null.
 
-## 8. Stand 29.12.2026
+## 8. Stand 30.12.2026
 
 - Arbeitsstand: delfirouting v0.2.37 und App v1.6.97 / versionCode 225. PHP 8.4-Lint,
-  neue und bestehende Server-Regressionstests, fuenfunddreissig JavaScript-Tests und DODP-Abnahmetests
+  neue und bestehende Server-Regressionstests, vierundvierzig JavaScript-Tests und DODP-Abnahmetests
   sind lokal erfolgreich. Der APK-Build der App v1.6.97 steht nach dem Push an; Java und
   Android-SDK fehlen fuer einen lokalen Build.
 - Router-Patch v0.2.37: Vor dem Upload wählte die zweite Kontrollkoordinate 54.35522,10.07167
@@ -182,7 +185,13 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 - Sekunden-Countdowns seit v1.6.97: Der Fahrtverlauf nutzt an der Einstiegsstation die vorhandene
   Live-Zielsekunde aus dem Stationsboard, auch am GPS-Halt ohne ETA. Routen zeigen Abfahrts- und
   Ankunfts-Countdowns auch an Zwischenabschnitten und erweiterten Halten. CD_MAX_S bleibt 180 Sekunden;
-  sieben neue Regressionstests pruefen Zielprioritaet, Grenze und Renderpfade, insgesamt 35 JavaScript-Tests.
+  sieben neue Regressionstests pruefen Zielprioritaet, Grenze und Renderpfade.
+- Routensuche seit v1.6.97: 🕒 Abfahrt sortiert verbindlich nach absoluter Abfahrt, auch in Gruppen und
+  Direktwegen. Der Sortier-Klick uebernimmt das Ergebnis jetzt. Frühere/Spätere schalten automatisch um;
+  spätere Seiten mit Dubletten, zu frühen Treffern oder nur neuem Fussweg werden uebersprungen. Neun neue
+  Regressionstests, insgesamt 44 JavaScript-Tests. Read-only Stichproben gegen delfirouting 0.2.37 um
+  18:37, 18:45 und 18:46 bestaetigten die nach Ankunft sortierten wenigen Treffer und wechselnden Fusswege;
+  kein Import und kein relbl=1, keine produktive Gesamtabnahme.
 - Stationsboards seit v1.6.96: Echte NAH.SH-Antworten bestaetigen die Parent-Filterung. Kiel ZOB
   behielt 36 eigene Busabfahrten aus 100 Eintraegen, 64 Hbf-Zugabfahrten wurden ausgeschlossen.
   An der Au blieben 100/100 Eintraege mit beiden Steigen, Schneiderkamp 100/100 mit allen vier Steigen.
@@ -251,7 +260,9 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
   Zeichen durch ~ ersetzt; Hilfe-Satz aktualisiert.
 - v1.6.97 (vc 225): Sekunden-Countdowns in Fahrtverlauf, Routen, Zwischenabschnitten und erweiterten
   Halten. Live-Zielsekunden aus dem Stationsboard haben an der Einstiegsstation Vorrang, auch ohne GPS-ETA.
-  Die 180-Sekunden-Grenze bleibt unveraendert; sieben neue Tests, insgesamt 35 JavaScript-Tests.
+  Die 180-Sekunden-Grenze bleibt unveraendert. Routensuche mit verbindlicher 🕒-Abfahrtssortierung,
+  korrigiertem Sortier-Klick und robustem Frühere/Spätere-Paging ueber Dubletten und Fussweg-Seiten.
+  Sechzehn neue Tests, insgesamt 44 JavaScript-Tests.
 - v1.6.96 (vc 224): HAFAS-Abfahrtstafeln standardmäßig exakt auf die ausgewählte Elternstation
   begrenzt. Option 📍 Umgebung mit separaten, auswählbaren Stationsgruppen und je Reiter gespeichertem
   Zustand. Parent-Gruppierung erhält An der Au und Schneiderkamp vollständig; Paginierung und Alarme
