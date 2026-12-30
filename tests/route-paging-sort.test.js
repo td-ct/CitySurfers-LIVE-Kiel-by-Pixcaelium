@@ -86,6 +86,7 @@ function pagingContext(responses, initialCons) {
     routeMobWalkUpgrade: value => value,
     routeMobFeetTrim: value => value,
     routeAwayGoalDrop: value => value,
+    routeFilterTransfers: value => value,
     routeSig: value => value.id,
     routeTripSearch: async () => {
       calls.push(context.routeSel.time);
@@ -202,6 +203,20 @@ test('later paging looks past walk-only pages for a new transit connection', asy
   assert.equal(calls.length, 2);
   assert.deepEqual(Array.from(context.routeCons, value => value.id), ['walk-old', 'old', 'later']);
   assert.equal(context.routeCons.some(value => value.id === 'walk-new'), false);
+});
+
+test('later paging filters an invalid transfer page before collecting it', async () => {
+  const invalid = connection('invalid', 721, 751);
+  invalid.secs = [
+    { kind: 'jny', line: '22', dep: '19:29', arr: '19:34', tid: 3351468 },
+    { kind: 'jny', line: '81', dep: '19:34', arr: '19:45', tid: 3345553 }
+  ];
+  const later = connection('later', 730, 760);
+  const { context, calls } = pagingContext([[invalid], [later]]);
+  context.routeFilterTransfers = list => list.filter(value => value.id !== 'invalid');
+  await context.routeMoreCons(1);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(Array.from(context.routeCons, value => value.id), ['old', 'later']);
 });
 
 test('earlier paging also switches to departure sort', async () => {
