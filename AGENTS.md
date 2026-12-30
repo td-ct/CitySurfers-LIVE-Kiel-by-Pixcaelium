@@ -20,7 +20,7 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
   geo:/osmand:-Intents), AlarmReceiver.kt, AlarmLocService.kt, GeofenceStore (Abfahrtsalarme).
   versionCode/versionName NUR in android/app/build.gradle (WIRK-Pfad; NICHT app/build.gradle im Root).
 - delfirouting.php: eigenes deutschlandweites Tuer-zu-Tuer-Routing aus DELFI/DODP-Fahrplandaten,
-  aktuell v0.2.37. Architektur-Doku und kompletter Changelog stehen im Dateikopf.
+  aktuell v0.2.38. Architektur-Doku und kompletter Changelog stehen im Dateikopf.
 - donkeyproxy.php: Donkey-Leihrad-Proxy, haelt donkeynames.json (Stationsnamen-Cache) neben sich.
 - gtfsproxy.php: gtfs.de-Echtzeit-Overlay fuer geplante Fern-Abfahrten.
 - delfiproxy.php: aelterer DELFI-Proxy (22.11.2026).
@@ -37,7 +37,7 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 - SemVar-Variante: v0.x.x = Pre-Release. Major- und Minor-Spruenge NUR auf Timos Kommando,
   Patch-Versionen macht der Agent selbst. Start v0.1.0, production-Branch = main.
 - App: aktuell v1.6.97 / versionCode 225. Naechstes: v1.6.98 / versionCode 226.
-- Server: aktuell v0.2.37. Naechstes: v0.2.38.
+- Server: aktuell v0.2.38. Naechstes: v0.2.39.
 - Bei JEDEM Versionssprung mitpflegen: android/app/build.gradle (versionCode/versionName),
   DFR_V + Kopfzeile + Changelog-Eintrag in delfirouting.php.
 - Fertige Dateien IMMER direkt auf main pushen, ohne Nachfrage (Timos Upload-Skript zieht sich main).
@@ -113,6 +113,10 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
   Linien-Muster je Stop je Welle, DFR_DEP_CAP = 24 Muster, DFR_PAT_GAP = 25).
 - Near-Stops seit v0.2.37: Sortierung nach Gehzeit, echter Distanz und Stop-Nr. Bei exakter
   Steigkoordinate gewinnt Distanz 0; kein Import oder relbl=1 fuer diesen Patch noetig.
+- Mindest-Umsteigezeit seit v0.2.38: DFR_CHANGE_MIN=2. dfr_board_rule verhindert zu fruehe
+  Fahrzeugwechsel schon beim Einsteigen, dfr_transfer_gap_ok verwirft unzulässige Restketten.
+  Fusswegzeit zaehlt auf die zwei Minuten an, dasselbe Fahrzeug ist ausgenommen. App-seitig
+  filtert routeFilterTransfers solche Ketten auch mit aelteren Router-Versionen.
 
 ### API (HTTP, Auszug aus der Parameter-Meldung)
 
@@ -163,14 +167,20 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 
 ## 8. Stand 30.12.2026
 
-- Arbeitsstand: delfirouting v0.2.37 und App v1.6.97 / versionCode 225. PHP 8.4-Lint,
-  neue und bestehende Server-Regressionstests, vierundvierzig JavaScript-Tests und DODP-Abnahmetests
+- Arbeitsstand: delfirouting v0.2.38 und App v1.6.97 / versionCode 225. PHP 8.4-Lint,
+  neue und bestehende Server-Regressionstests, neunundvierzig JavaScript-Tests und DODP-Abnahmetests
   sind lokal erfolgreich. Der APK-Build der App v1.6.97 steht nach dem Push an; Java und
   Android-SDK fehlen fuer einen lokalen Build.
 - Router-Patch v0.2.37: Vor dem Upload wählte die zweite Kontrollkoordinate 54.35522,10.07167
   noch Stop 278622 statt 306993. Nach dem Upload sind beide dep-Aufrufe aus der Patch-Anleitung
   auf Version 0.2.37, Stop-Auswahl und die vier Klausdorf-Trips 3344584/3344586/3344588/3344590
   zu pruefen. Import und relbl=1 sind nicht erforderlich.
+- Router-Patch v0.2.38: Read-only Reproduktion An der Au -> metro-Kino ab 19:25 bestaetigte bei
+  v0.2.37 zwei Karten mit Linie 22 an 19:34 und Linie 81 ab 19:34. Die Folgeseite ab 19:29
+  lieferte vier gueltige spaetere Verbindungen ab 19:48. Engine- und Helfer-Tests pruefen die
+  Zwei-Minuten-Grenze, Same-Vehicle und Rueckwaertszeiten. Produktive Abnahme bleibt offen.
+- Live-Stand 30.12.2026: cslk.html ist weiterhin App v1.6.96 Build 27.12.2026 und delfirouting
+  antwortet mit v0.2.37. Die Aenderungen aus PR #9 sind damit produktiv noch nicht aktiv.
 - Live-Server: v0.2.36 mit neu gebauter trroute.bin produktiv verifiziert. Mannheim lieferte
   mit beiden Opt-ins 1.800 Abfahrten und 1.800 routeNumber-Werte, ohne routeNumbers weiterhin
   1.800 Abfahrten und kein routeNumber-Feld; alle bisherigen Felder blieben unveraendert.
@@ -188,10 +198,13 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
   sieben neue Regressionstests pruefen Zielprioritaet, Grenze und Renderpfade.
 - Routensuche seit v1.6.97: 🕒 Abfahrt sortiert verbindlich nach absoluter Abfahrt, auch in Gruppen und
   Direktwegen. Der Sortier-Klick uebernimmt das Ergebnis jetzt. Frühere/Spätere schalten automatisch um;
-  spätere Seiten mit Dubletten, zu frühen Treffern oder nur neuem Fussweg werden uebersprungen. Neun neue
-  Regressionstests, insgesamt 44 JavaScript-Tests. Read-only Stichproben gegen delfirouting 0.2.37 um
-  18:37, 18:45 und 18:46 bestaetigten die nach Ankunft sortierten wenigen Treffer und wechselnden Fusswege;
-  kein Import und kein relbl=1, keine produktive Gesamtabnahme.
+  spätere Seiten mit Dubletten, zu frühen Treffern oder nur neuem Fussweg werden uebersprungen. Zehn neue
+  Regressionstests. Read-only Stichproben gegen delfirouting 0.2.37 um 18:37, 18:45 und 18:46
+  bestaetigten die nach Ankunft sortierten wenigen Treffer und wechselnden Fusswege.
+- Mindest-Umsteigezeit seit v1.6.97 und v0.2.38: routeFilterTransfers verwirft Ketten unter zwei
+  Minuten auch mit altem Router, nach den automatischen Suchrunden und vor dem Einsammeln jeder
+  Blaetterseite. Vier weitere JavaScript-Tests, insgesamt 49. Vier PHP-Testdateien pruefen Helfer,
+  Engine, Zug- und Routennummern; kein Import und kein relbl=1, keine produktive Gesamtabnahme.
 - Stationsboards seit v1.6.96: Echte NAH.SH-Antworten bestaetigen die Parent-Filterung. Kiel ZOB
   behielt 36 eigene Busabfahrten aus 100 Eintraegen, 64 Hbf-Zugabfahrten wurden ausgeschlossen.
   An der Au blieben 100/100 Eintraege mit beiden Steigen, Schneiderkamp 100/100 mit allen vier Steigen.
@@ -230,8 +243,9 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 
 ## 10. Verifikations- und Testrezepte
 
-- Regressionstests: node --test tests/*.test.js, php tests/dfr-train-number-test.php
-  und php tests/dfr-route-number-test.php. DODP-Abnahme mit
+- Regressionstests: node --test tests/*.test.js, php tests/dfr-train-number-test.php,
+  php tests/dfr-route-number-test.php, php tests/dfr-transfer-test.php und
+  php tests/dfr-transfer-engine-test.php. DODP-Abnahme mit
   `python3 tests/dfr-route-number-dodp-test.py --zip <dodp.zip> --mannheim-before <vor.json`
   optional ergaenzen um `--mannheim-after <opt-in.json> --mannheim-optout-after <opt-out.json>`.
   Details und exemplarischer Aufruf: docs/delfirouting-route-numbers.md.
@@ -262,7 +276,8 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
   Halten. Live-Zielsekunden aus dem Stationsboard haben an der Einstiegsstation Vorrang, auch ohne GPS-ETA.
   Die 180-Sekunden-Grenze bleibt unveraendert. Routensuche mit verbindlicher 🕒-Abfahrtssortierung,
   korrigiertem Sortier-Klick und robustem Frühere/Spätere-Paging ueber Dubletten und Fussweg-Seiten.
-  Sechzehn neue Tests, insgesamt 44 JavaScript-Tests.
+  Mindest-Umsteigezeit von zwei Minuten in App und Router, Same-Vehicle ausgenommen. Einundzwanzig neue
+  Tests, insgesamt 49 JavaScript-Tests.
 - v1.6.96 (vc 224): HAFAS-Abfahrtstafeln standardmäßig exakt auf die ausgewählte Elternstation
   begrenzt. Option 📍 Umgebung mit separaten, auswählbaren Stationsgruppen und je Reiter gespeichertem
   Zustand. Parent-Gruppierung erhält An der Au und Schneiderkamp vollständig; Paginierung und Alarme
@@ -287,4 +302,5 @@ ICE-Label, v0.2.28 probe-Selbsttest, v0.2.29 rcache-Wurzelfix DFR_RC_TTL, v0.2.3
 v0.2.31 Typ-Praefixe + relbl, v0.2.32/33 muster-bewusster Scan, v0.2.34 opt-in trainNumber,
 v0.2.35 trainNumber in Routing-Legs + Cache-Trennung + Datenlagen-Korrektur,
 v0.2.36 opt-in routeNumber aus der DODP-Routenrelation + trroute.bin + Rebuild und Abnahmetests,
-v0.2.37 Near-Stops nach Gehzeit + echter Distanz + Stop-Nr).
+v0.2.37 Near-Stops nach Gehzeit + echter Distanz + Stop-Nr,
+v0.2.38 Mindest-Umsteigezeit zwei Minuten + Engine- und App-Filter).
