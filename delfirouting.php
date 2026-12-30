@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 /**
- * delfirouting.php - v0.2.37
+ * delfirouting.php - v0.2.38
  * Eigenes deutschlandweites OEPNV-Routing (Tuer zu Tuer) aus DELFI-Fahrplandaten.
  * Primaerquelle ist das DODP-Gesamtdeutschland-Zip (opendata-oepnv.de,
  * Soll-Daten bis ca. 31.3.2027, einmaliger Vollbau mit 128-Tage-Bitmasken je
@@ -11,6 +11,16 @@ declare(strict_types=1);
  * Zubringer-/Ziellaeufe OSRM-geroutet (FOSSGIS, Fallback Luftlinie 1,3x mit
  * 5 km/h), Modi &vm=walk|bike|ebike|scoot (17/22/18 km/h, +2 min Handhabung).
  *
+ * v0.2.38 Mindest-Umsteigezeit von zwei Minuten (30.12.2026):
+ *   (1) DFR_CHANGE_MIN=2 und dfr_board_rule verhindern beim Einsteigen
+ *   Fahrzeugwechsel mit weniger als zwei Minuten zwischen Ankunft und Abfahrt.
+ *   Fusswegzeit zaehlt auf die zwei Minuten an, das gleiche Fahrzeug darf
+ *   ohne künstlichen Puffer weiterfahren.
+ *   (2) dfr_transfer_gap_ok prueft jede Ergebnis-Kette abschliessend und
+ *   verwirft verbleibende unzulässige Anschlüsse. Reproduktion An der Au ->
+ *   metro-Kino am 30.12.2026 ab 19:25: Linie 22 an Schneiderkamp 19:34 und
+ *   Linie 81 ab 19:34 wurde von v0.2.37 tatsächlich ausgegeben.
+ *   (3) Nur Routing-logik, Version und Tests; kein Import oder relbl=1 noetig.
  * v0.2.37 Stop-Auswahl nach Gehzeit, Distanz und Stop-Nr (26.12.2026):
  *   dfr_near_stops sortiert mit [$a[3], $a[2], $a[0]] statt nur nach Gehzeit.
  *   Bei exakter Steigkoordinate gewinnt dadurch der Steig mit Distanz 0.
@@ -558,7 +568,7 @@ declare(strict_types=1);
  * PHP pack:route N/V/n/v/P/g == Python struct '>I'/'<I'/'<H'/'<Q'/'<f'.
  */
 
-const DFR_V          = 'delfirouting 0.2.37';
+const DFR_V          = 'delfirouting 0.2.38';
 const DFR_TT_URL     = '';            /* DODP opendata-oepnv.de-Link (spaeter) */
 const DFR_RT_URL     = 'https://realtime.gtfs.de/realtime-free.pb';
 const DFR_DODP_FRESH = 1814400;       /* DODP-Zip zaehlt 21 Tage als frisch */
@@ -575,6 +585,7 @@ const DFR_BUDGET_S  = 18;      /* warm: Budget einer Bau-Runde */
 const DFR_IMPORT_S  = 900;     /* import: Budget eines Cron-Slots */
 const DFR_TIMEOUT_S = 25;      /* harte Obergrenze je Routing-Anfrage */
 const DFR_TRANS_M   = 600;     /* Geo-Transferradius Fussweg (m) */
+const DFR_CHANGE_MIN = 2;
 const DFR_TRANS_MAX = 14;      /* max. naechste Transferpartner je Stop */
 const DFR_ROUNDS    = 9;       /* Wellen der Routing-Engine (v0.2.13: +1 f. Ferne-Frontier) */
 const DFR_SCAN_MIN  = 120;     /* Abfahrtsfenster je Stop (Minuten; v0.2.14: war 240, Uhrzeit des Zeitbudgets) */
@@ -2919,6 +2930,26 @@ function dfr_rt_heur_apply(DfrIdx $ix, array $conns, array $cat): array {
 
 /* ========================================================== ROUTING */
 
+function dfr_board_rule(?string $parent): array {
+    if ($parent === null || $parent === '') return [null, 0];
+    if ($parent[0] === 'j') {
+        $pp = explode('|', substr($parent, 1));
+        return [(int)($pp[0] ?? 0), DFR_CHANGE_MIN];
+    }
+    if ($parent[0] === 'w') {
+        $pp = explode('|', substr($parent, 1));
+        $walk = (int)($pp[1] ?? 0);
+        return [null, max(0, DFR_CHANGE_MIN - $walk)];
+    }
+    return [null, 0];
+}
+
+function dfr_transfer_gap_ok(array $prev, array $next): bool {
+    if (isset($prev['trip'], $next['trip']) && (int)$prev['trip'] === (int)$next['trip']) return true;
+    $gap = (int)($next['dep'] ?? 0) - (int)($prev['arr'] ?? 0);
+    return $gap >= DFR_CHANGE_MIN;
+}
+
 /**
  * Kern-Engine (Multiplelokale: RMX-CSA-Variante mit Wellen).
  * Rueckgabe: ['conns' => [...]] oder ['err' => 'noaccess'|'noconns'].
@@ -2989,6 +3020,7 @@ function dfr_route(DfrIdx $ix, float $fLa, float $fLo, float $tLa, float $tLo,
             if (time() > $tEnd) return ['err' => 'timeout', 'dbg' => $dbgOn ? $dbg : null];   /* v0.2.15: Wellenprofil auch bei Scheitern */
             $ts = $tau[$stop];
             if ($ts >= $finCut) continue;   /* v0.2.14: Ziel-Pruning (bestFin+KEEP_SLACK reicht nie ans Ziel) */
+            $boardRule = dfr_board_rule($parent[$stop] ?? null);
             $skey = 's' . $stop;
             if (!array_key_exists($skey, $ix->tCache)) $ix->tCache[$skey] = dfr_dprof($ix, $stop);
             $blk = $ix->tCache[$skey];
@@ -3015,6 +3047,7 @@ function dfr_route(DfrIdx $ix, float $fLa, float $fLo, float $tLa, float $tLo,
                 if (count($seenPat) >= $depCap) break;   /* v0.2.32: Muster-Deck (Phase-Variable) */
                 $rr = substr($recs, $o, 8);
                 $u = unpack('vdep/Vtrip/vseq', $rr);
+                if ($dep < $ts + ((int)$u['trip'] === $boardRule[0] ? 0 : $boardRule[1])) continue;
                 if (!array_key_exists($u['trip'], $lblCache)) {
                     if (count($lblCache) > 200000) $lblCache = [];   /* v0.2.33: Speicher-Notkappe wie tCache */
                     $lblCache[$u['trip']] = dfr_trip_label($ix, (int)$u['trip']);
@@ -3140,6 +3173,17 @@ function dfr_route(DfrIdx $ix, float $fLa, float $fLo, float $tLa, float $tLo,
             array_reverse($chain),
             [['k' => 'finish', 'stop' => (int)$tStop,
               'mins' => (int)$walkTo[$tStop]]]);
+        $prevJny = null;
+        $transferOk = true;
+        foreach ($steps as $st2) {
+            if ($st2['k'] !== 'jny') continue;
+            if ($prevJny !== null && !dfr_transfer_gap_ok($prevJny, $st2)) {
+                $transferOk = false;
+                break;
+            }
+            $prevJny = $st2;
+        }
+        if (!$transferOk) continue;
         $sig = [];
         foreach ($steps as $st2)
             if ($st2['k'] === 'jny') $sig[] = 'j' . $st2['trip'] . '@' . $st2['stop'];
