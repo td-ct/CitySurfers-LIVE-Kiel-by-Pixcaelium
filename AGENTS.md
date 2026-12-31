@@ -1,9 +1,9 @@
 # AGENTS.md - Projektkontext CitySurfers LIVE @ Kiel by Pixcaelium
 
 Diese Datei haelt den wesentlichen Projektzustand, die Architektur, die Arbeitskonventionen
-und das Backlog fuer Coding-Agents (Mistral Code) fest. Stand: 30.12.2026.
+und das Backlog fuer Coding-Agents (Mistral Code) fest. Stand: 31.12.2026.
 Vollstaendige Versions-Changelogs: delfirouting.php Dateikopf (Server, komplette v0.2.x-Serie),
-App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintrag v1.6.97).
+App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintrag v1.6.98).
 
 ## 1. Projekt
 
@@ -36,7 +36,7 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 
 - SemVar-Variante: v0.x.x = Pre-Release. Major- und Minor-Spruenge NUR auf Timos Kommando,
   Patch-Versionen macht der Agent selbst. Start v0.1.0, production-Branch = main.
-- App: aktuell v1.6.97 / versionCode 225. Naechstes: v1.6.98 / versionCode 226.
+- App: aktuell v1.6.98 / versionCode 226. Naechstes: v1.6.99 / versionCode 227.
 - Server: aktuell v0.2.38. Naechstes: v0.2.39.
 - Bei JEDEM Versionssprung mitpflegen: android/app/build.gradle (versionCode/versionName),
   DFR_V + Kopfzeile + Changelog-Eintrag in delfirouting.php.
@@ -79,6 +79,9 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 - Routensuche seit v1.6.97: zusaetzliche Sortierung 🕒 Abfahrt ueber routeDepCompare, auch fuer Gruppen und
   Direktwege. Frühere/Spätere schalten automatisch darauf um; routeMoreCons filtert Treffer ausserhalb der
   Blatterrichtung und vergrossert den Suchsprung bei Dubletten, Luecken und reinen Fussweg-Seiten.
+- Flachmodus seit v1.6.98: Die ungruppierte Abfahrtsliste zeigt zwei lesbare Zeilen je Verbindung
+  mit voller Richtung und Station. Frühere steht oben, Spätere unten; bis zu sechs neue Treffer je
+  Druck werden über allen erreichbaren Haltestellen gesammelt und bei Refreshs behalten.
 - Bugreport/Support-Mail mit Geraete- und Reiterkontext.
 
 ## 6. Server delfirouting.php (Kurzfassung, Details im Dateikopf)
@@ -165,12 +168,17 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 - Patch-Pitfalls: Einfuege-Indizes erst NACH allen frueheren Einfuegungen berechnen;
   Klammer-Pruefung bei Teilbloecken als NETTO-Bilanz Alt vs. Neu vergleichen, nicht gegen null.
 
-## 8. Stand 30.12.2026
+## 8. Stand 31.12.2026
 
-- Arbeitsstand: delfirouting v0.2.38 und App v1.6.97 / versionCode 225. PHP 8.4-Lint,
-  neue und bestehende Server-Regressionstests, neunundvierzig JavaScript-Tests und DODP-Abnahmetests
-  sind lokal erfolgreich. Der APK-Build der App v1.6.97 steht nach dem Push an; Java und
+- Arbeitsstand: delfirouting v0.2.38 und App v1.6.98 / versionCode 226. PHP 8.4-Lint,
+  neue und bestehende Server-Regressionstests, einundsechzig JavaScript-Tests und DODP-Abnahmetests
+  sind lokal erfolgreich. Der APK-Build der App v1.6.98 steht nach dem Push an; Java und
   Android-SDK fehlen fuer einen lokalen Build.
+- Flachmodus seit v1.6.98: Zweizeilige Verbindungszeilen ohne gekürzte Richtung oder Station,
+  Frühere oben und Spätere unten. Das Paging sammelt bis zu sechs neue Abfahrten über allen
+  erreichbaren Haltestellen, dedupliziert nach Fahrt und Verbindung einschließlich Kalendertag und
+  bleibt bei automatischen Refreshs erhalten. Reine Board- und Planwerte bekommen keine Sekunden.
+  Zwölf neue Regressionstests, insgesamt 61 JavaScript-Tests.
 - Router-Patch v0.2.37: Vor dem Upload wählte die zweite Kontrollkoordinate 54.35522,10.07167
   noch Stop 278622 statt 306993. Nach dem Upload sind beide dep-Aufrufe aus der Patch-Anleitung
   auf Version 0.2.37, Stop-Auswahl und die vier Klausdorf-Trips 3344584/3344586/3344588/3344590
@@ -224,12 +232,12 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
    fuehrendem 2 bewusst behandeln, nicht weltweit einfach Nullen entfernen.
 2. Gattungs-Labels getrennt reparieren: RJ 174 erscheint derzeit als ICE 27, weil DFR_TRAIN_PRE allein
    aus route_type 101/102 ableitet. Zugnummer und Linienlabel nicht wieder vermischen.
-3. App v1.6.98-Kandidat (NUR Idee, nie beauftragt): Zwei-Farb-Strahl - GPS-Strahl blau/lila plus
+3. App v1.6.99-Kandidat (NUR Idee, nie beauftragt): Zwei-Farb-Strahl - GPS-Strahl blau/lila plus
    gruener Bus-Fortschritts-Teilstrahl durch die Knoten.
 4. Strahl-Verhalten v1.6.91 von Timo im naechsten Bus-Ritt testen (Einstieg, kontinuierlicher
    Strahl, pendelnde Spitze, ~-Zeiten, kein Blinken). Web-Version jeweils erst nach seinem Upload.
 5. Feature-Liste im Ueber-Reiter der App hat weiterhin eine Luecke bei v1.6.84-91; neuester Eintrag ist
-   jetzt v1.6.97. Aeltere Versionen bei Bedarf nachpflegen.
+   jetzt v1.6.98. Aeltere Versionen bei Bedarf nachpflegen.
 6. Timo kann aufraeumen: alter Index backup_dodp_20261123 (ca. 215 MB) und Branch dfr-lint
    (leer, Workflow laeuft laengst auf main).
 7. Berlin-Binnen-Routings brauchen 18-25 s gegen den 25-s-Timeout (v0.2.14-Kostfall-Klasse;
@@ -272,6 +280,10 @@ App-Historie: git log plus Feature-Liste im Ueber-Reiter der App (neuester Eintr
 - v1.6.91 (vc 219): Strahl ab Einstiegs-Station (tripBeamBoard) kontinuierlich bis zur pendelnden
   GPS-Spitze, keine Segment-Restarts; Wechsel-Blinken der Zeitanzeige entfernt; alle Ungefaehr-
   Zeichen durch ~ ersetzt; Hilfe-Satz aktualisiert.
+- v1.6.98 (vc 226): Flachmodus der Haltestellensuche mit zwei lesbaren Zeilen je Abfahrt,
+  vollständiger Richtung und Station sowie Frühere oben und Spätere unten. Bis zu sechs neue
+  Verbindungen je Druck über allen erreichbaren Haltestellen, taggenaue Deduplizierung und
+  erhaltene Seiten bei Refreshs. Zwölf neue Tests, insgesamt 61 JavaScript-Tests.
 - v1.6.97 (vc 225): Sekunden-Countdowns in Fahrtverlauf, Routen, Zwischenabschnitten und erweiterten
   Halten. Live-Zielsekunden aus dem Stationsboard haben an der Einstiegsstation Vorrang, auch ohne GPS-ETA.
   Die 180-Sekunden-Grenze bleibt unveraendert. Routensuche mit verbindlicher 🕒-Abfahrtssortierung,
